@@ -51,9 +51,22 @@ export const GuildSchema = z.object({
 });
 export type FluxerGuild = z.infer<typeof GuildSchema>;
 
-export const GuildCreateSchema = GuildSchema.or(
-	// A guild that is still loading arrives without name, owner or channels.
-	z.object({id: z.string(), unavailable: z.literal(true)}),
+// Fluxer's Guild Create and Guild Sync carry a guild ready object: name, icon
+// and owner_id sit in a nested `properties` guild record next to the top-level
+// roles and channels. Guild Update sends the guild record flat. Lift
+// `properties` so both shapes parse as one guild.
+function liftProperties(data: unknown): unknown {
+	if (typeof data !== 'object' || data === null || !('properties' in data)) return data;
+	const {properties, ...rest} = data as {properties: unknown};
+	return typeof properties === 'object' && properties !== null ? {...properties, ...rest} : data;
+}
+
+export const GuildCreateSchema = z.preprocess(
+	liftProperties,
+	GuildSchema.or(
+		// A guild that is still loading arrives without name, owner or channels.
+		z.object({id: z.string(), unavailable: z.literal(true)}),
+	),
 );
 
 export const GuildDeleteSchema = z.object({id: z.string(), unavailable: z.boolean().optional()});

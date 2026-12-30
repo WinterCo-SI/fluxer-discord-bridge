@@ -38,11 +38,11 @@ interface TestEnv {
 function setup(): TestEnv {
 	const store = new Store(':memory:');
 	const cache = new FluxerCache();
+	// Fluxer sends a guild ready object, with the guild record under `properties`.
 	for (const id of ['100', '200']) {
 		cache.handle('GUILD_CREATE', {
 			id,
-			name: `Guild ${id}`,
-			owner_id: '1',
+			properties: {id, name: `Guild ${id}`, owner_id: '1', icon: null},
 			roles: [{id, name: '@everyone', permissions: '0', position: 0}],
 			channels: [{id: `${id}1`, type: 0, name: 'general', guild_id: id}],
 		});

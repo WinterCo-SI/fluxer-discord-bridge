@@ -50,13 +50,16 @@ export class FluxerCache {
 				this.botUserId = ReadyUserSchema.parse(data).user.id;
 				break;
 			case 'GUILD_CREATE':
+			case 'GUILD_SYNC':
 			case 'GUILD_UPDATE': {
 				const parsed = GuildCreateSchema.parse(data);
 				if (!('owner_id' in parsed)) break;
-				// Guild Update carries no channels; keep the ones we have.
+				// Guild Update carries no channels or roles; keep the ones we have.
 				const previous = this.guilds.get(parsed.id);
-				const channels = event === 'GUILD_UPDATE' && previous ? previous.channels : parsed.channels;
-				this.setGuild({...parsed, channels});
+				const update = event === 'GUILD_UPDATE' && previous;
+				const channels = update ? previous.channels : parsed.channels;
+				const roles = update ? previous.roles : parsed.roles;
+				this.setGuild({...parsed, channels, roles});
 				break;
 			}
 			case 'GUILD_DELETE': {
