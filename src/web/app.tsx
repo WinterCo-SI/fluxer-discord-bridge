@@ -82,9 +82,9 @@ export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
 	const flash = (c: Ctx, kind: 'ok' | 'error', text: string) => c.get('session').update({flash: {kind, text}});
 
 	const fluxerIcon = (guild: {id: string; icon?: string | null}) =>
-		guild.icon ? `${fluxer.endpoints.media}/icons/${guild.id}/${guild.icon}.png?size=96` : undefined;
+		guild.icon ? `${fluxer.endpoints.media}/icons/${guild.id}/${guild.icon}.png?size=128` : undefined;
 	const discordIcon = (guild: {id: string; icon: string | null}) =>
-		guild.icon ? `https://cdn.discordapp.com/icons/${guild.id}/${guild.icon}.png?size=96` : undefined;
+		guild.icon ? `https://cdn.discordapp.com/icons/${guild.id}/${guild.icon}.png?size=128` : undefined;
 
 	/** Reads a urlencoded form and rejects it unless the CSRF token matches. */
 	const readForm = async (c: Ctx): Promise<Record<string, string> | undefined> => {
