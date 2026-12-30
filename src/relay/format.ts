@@ -60,10 +60,23 @@ export function fluxerAuthorPrefix(name: string): string {
 	return `**${cleaned}**: `;
 }
 
-/** A one-line quote of the message being replied to, since webhooks can't reply across platforms. */
-export function replyQuote(authorName: string, content: string, link?: string): string {
+// A copy may open with a fallback reply quote line before the name.
+const AUTHOR_PREFIX = /^(?:> ↪ [^\n]*\n)?\*\*((?:\\.|[^*\\])+)\*\*: /;
+
+/** Splits a bot-posted Fluxer copy back into the Discord sender's name and the text, or null for other messages. */
+export function parseFluxerAuthorPrefix(content: string): {name: string; text: string} | null {
+	const match = AUTHOR_PREFIX.exec(content);
+	if (!match) return null;
+	return {name: match[1]!.replace(/\\(.)/g, '$1'), text: content.slice(match[0].length)};
+}
+
+/**
+ * A one-line quote of the message being replied to, for a side where the copy can't be a real reply.
+ * Discord gets small subtext so it reads like a reply header; Fluxer, where it is only a fallback, a blockquote.
+ */
+export function replyQuote(authorName: string, content: string, link: string | undefined, style: 'subtext' | 'quote'): string {
 	const flat = content.replace(/\s+/g, ' ').trim();
 	const snippet = flat.length > 100 ? `${flat.slice(0, 99)}…` : flat || '(attachment)';
 	const target = link ? ` [↗](${link})` : '';
-	return `> ↪ **${authorName}**: ${snippet}${target}\n`;
+	return `${style === 'subtext' ? '-#' : '>'} ↪ **${authorName}**: ${snippet}${target}\n`;
 }

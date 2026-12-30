@@ -39,7 +39,8 @@ export interface OutgoingFile {
 /** A message the bridge bot posts on Fluxer. */
 export interface OutgoingMessage {
 	readonly content?: string;
-	readonly allowed_mentions?: {parse: Array<string>};
+	readonly allowed_mentions?: {parse: Array<string>; replied_user?: boolean};
+	readonly message_reference?: {message_id: string; channel_id: string};
 }
 
 const DiscoverySchema = z.object({

@@ -4,7 +4,7 @@ import type {Client, Message} from 'discord.js';
 import {MessageType} from 'discord.js';
 import {describe, expect, it, vi} from 'vitest';
 import {FluxerCache} from '../src/fluxer/cache.ts';
-import type {FluxerRest} from '../src/fluxer/rest.ts';
+import {FluxerApiError, type FluxerRest} from '../src/fluxer/rest.ts';
 import {Relay} from '../src/relay/relay.ts';
 import {Store} from '../src/store.ts';
 
@@ -80,12 +80,60 @@ describe('relay', () => {
 			'1001',
 			{
 				content: '**Ada**: hi @Bob',
-				allowed_mentions: {parse: []},
+				allowed_mentions: {parse: [], replied_user: false},
 			},
 			[],
 		);
 		expect(store.pairsForDiscordMessage('5001')).toEqual([
 			{fluxerMessageId: '42', discordMessageId: '5001', origin: 'discord'},
+		]);
+	});
+
+	function discordReply(store: Store) {
+		const [bridge] = store.listBridges('100');
+		store.addPair(bridge!.id, {fluxerMessageId: '30', discordMessageId: '4000', origin: 'fluxer'});
+		const referenced = discordMessage({
+			id: '4000',
+			content: 'original',
+			cleanContent: 'original',
+			author: {id: '9', displayName: 'Bob'},
+		});
+		return discordMessage({
+			id: '5002',
+			type: MessageType.Reply,
+			content: 'agreed',
+			reference: {messageId: '4000'},
+			fetchReference: async () => referenced,
+		});
+	}
+
+	it('turns a Discord reply into a real reply to the Fluxer side of the replied-to message', async () => {
+		const {store, relay, sendMessage} = setup();
+		relay.onDiscordCreate(discordReply(store));
+		await relay.drain();
+		expect(sendMessage).toHaveBeenCalledWith(
+			'1001',
+			{
+				content: '**Ada**: agreed',
+				allowed_mentions: {parse: [], replied_user: false},
+				message_reference: {message_id: '30', channel_id: '1001'},
+			},
+			[],
+		);
+	});
+
+	it('quotes the replied-to message when it is gone on Fluxer', async () => {
+		const {store, relay, sendMessage} = setup();
+		sendMessage.mockRejectedValueOnce(new FluxerApiError(400, 'UNKNOWN_MESSAGE', 'Unknown message'));
+		relay.onDiscordCreate(discordReply(store));
+		await relay.drain();
+		expect(sendMessage).toHaveBeenLastCalledWith(
+			'1001',
+			{content: '> ↪ **Bob**: original\n**Ada**: agreed', allowed_mentions: {parse: [], replied_user: false}},
+			[],
+		);
+		expect(store.pairsForDiscordMessage('5002')).toEqual([
+			{fluxerMessageId: '42', discordMessageId: '5002', origin: 'discord'},
 		]);
 	});
 

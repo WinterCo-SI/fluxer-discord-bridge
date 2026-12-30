@@ -3,7 +3,14 @@
 import {describe, expect, it} from 'vitest';
 import {guildPermissions, Permission} from '../src/fluxer/cache.ts';
 import type {FluxerGuild} from '../src/fluxer/schemas.ts';
-import {convertMarkup, discordWebhookName, replyQuote, splitContent} from '../src/relay/format.ts';
+import {
+	convertMarkup,
+	discordWebhookName,
+	fluxerAuthorPrefix,
+	parseFluxerAuthorPrefix,
+	replyQuote,
+	splitContent,
+} from '../src/relay/format.ts';
 
 describe('convertMarkup', () => {
 	const resolve = {
@@ -53,10 +60,23 @@ describe('discordWebhookName', () => {
 
 describe('replyQuote', () => {
 	it('shortens long replies and links the copy', () => {
-		const quote = replyQuote('Ada', `${'word '.repeat(40)}`, 'https://example.org/m/1');
-		expect(quote.startsWith('> ↪ **Ada**: word')).toBe(true);
+		const quote = replyQuote('Ada', `${'word '.repeat(40)}`, 'https://example.org/m/1', 'subtext');
+		expect(quote.startsWith('-# ↪ **Ada**: word')).toBe(true);
 		expect(quote).toContain('…');
 		expect(quote.endsWith('[↗](https://example.org/m/1)\n')).toBe(true);
+		expect(replyQuote('Ada', '', undefined, 'quote')).toBe('> ↪ **Ada**: (attachment)\n');
+	});
+});
+
+describe('parseFluxerAuthorPrefix', () => {
+	it('recovers the Discord sender from a relayed copy, markdown in the name included', () => {
+		const name = 'A*da_[x]';
+		expect(parseFluxerAuthorPrefix(`${fluxerAuthorPrefix(name)}hello **there**`)).toEqual({
+			name,
+			text: 'hello **there**',
+		});
+		expect(parseFluxerAuthorPrefix('> ↪ **Bob**: hi\n**Ada**: yes')).toEqual({name: 'Ada', text: 'yes'});
+		expect(parseFluxerAuthorPrefix('plain message')).toBeNull();
 	});
 });
 
