@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {beforeEach, describe, expect, it, type Mock, vi} from 'vitest';
 import type {Access} from '../src/access.ts';
 import {AutoBridge, normalizeChannelName} from '../src/autobridge.ts';
@@ -117,6 +121,29 @@ describe('channelPermissions', () => {
 			permission_overwrites: [{id: '100', type: 0, allow: 0n, deny: Permission.SEND_MESSAGES}],
 		});
 		expect(granted & Permission.SEND_MESSAGES).not.toBe(0n);
+	});
+});
+
+describe('Store', () => {
+	it('adds auto_bridge to a database created before auto-bridging', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'bridge-store-'));
+		const path = join(dir, 'bridge.sqlite');
+		const db = new DatabaseSync(path);
+		db.exec(
+			`CREATE TABLE guild_links (id INTEGER PRIMARY KEY, fluxer_guild_id TEXT NOT NULL, discord_guild_id TEXT NOT NULL,
+			discord_guild_name TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+			UNIQUE (fluxer_guild_id, discord_guild_id))`,
+		);
+		db.exec(
+			`INSERT INTO guild_links (fluxer_guild_id, discord_guild_id, discord_guild_name, created_by, created_at)
+			VALUES ('100', '900', 'D', '1', 1)`,
+		);
+		db.close();
+		const store = new Store(path);
+		expect(store.listLinks('100')[0]).toMatchObject({fluxerGuildId: '100', autoBridge: false});
+		expect(store.setLinkAutoBridge(1, true)?.autoBridge).toBe(true);
+		store.close();
+		rmSync(dir, {recursive: true, force: true});
 	});
 });
 
