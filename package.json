@@ -1,0 +1,32 @@
+{
+  "name": "fluxer-discord-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Relays messages between Fluxer and Discord channels, configured per community through a web console.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "dev": "tsc -p tsconfig.build.json && node --env-file-if-exists=.env dist/main.js",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@node-saml/node-saml": "5.3.0",
+    "discord.js": "14.29.0",
+    "hono": "4.13.23",
+    "ws": "8.23.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "@types/ws": "8.18.1",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}
