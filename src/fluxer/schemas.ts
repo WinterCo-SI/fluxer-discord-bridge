@@ -30,6 +30,14 @@ export const RoleSchema = z.object({
 });
 export type FluxerRole = z.infer<typeof RoleSchema>;
 
+export const OverwriteSchema = z.object({
+	id: z.string(),
+	type: z.number(),
+	allow: z.union([z.string(), z.number()]).transform((value) => BigInt(value)),
+	deny: z.union([z.string(), z.number()]).transform((value) => BigInt(value)),
+});
+export type FluxerOverwrite = z.infer<typeof OverwriteSchema>;
+
 export const ChannelSchema = z.object({
 	id: z.string(),
 	type: z.number(),
@@ -37,6 +45,7 @@ export const ChannelSchema = z.object({
 	parent_id: z.string().nullish(),
 	position: z.number().optional(),
 	guild_id: z.string().optional(),
+	permission_overwrites: z.array(OverwriteSchema).default([]),
 });
 export type FluxerChannel = z.infer<typeof ChannelSchema>;
 

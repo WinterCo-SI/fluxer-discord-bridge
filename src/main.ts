@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {serve} from '@hono/node-server';
 import {Client, Events, GatewayIntentBits, Partials} from 'discord.js';
 import {Access} from './access.ts';
+import {AutoBridge} from './autobridge.ts';
 import {DiscordOAuth, FluxerOAuth, SamlLogin} from './auth/providers.ts';
 import {loadConfig} from './config.ts';
 import {FluxerCache} from './fluxer/cache.ts';
@@ -39,11 +40,18 @@ const relay = new Relay({
 	},
 });
 
+const access = new Access(fluxer, fluxerCache, discord);
+const autoBridge = new AutoBridge({store, fluxerCache, access, relay});
+const syncDiscord = (guildId: string, event: string) => {
+	autoBridge.syncDiscordGuild(guildId).catch((error: unknown) => log.warn('Auto-bridge sync failed', {event, guild: guildId, error: errorMessage(error)}));
+};
+
 const gateway = new FluxerGateway(fluxer.endpoints.gateway, config.fluxer.botToken, log);
 gateway.on('dispatch', (event, data) => {
 	try {
 		fluxerCache.handle(event, data);
 		relay.onFluxerDispatch(event, data);
+		autoBridge.onFluxerDispatch(event, data);
 	} catch (error) {
 		log.warn('Could not handle Fluxer event', {event, error: errorMessage(error)});
 	}
@@ -53,10 +61,17 @@ discord.on(Events.MessageCreate, (message) => relay.onDiscordCreate(message));
 discord.on(Events.MessageUpdate, (previous, next) => relay.onDiscordUpdate(previous, next));
 discord.on(Events.MessageDelete, (message) => relay.onDiscordDelete(message));
 discord.on(Events.MessageBulkDelete, (messages, channel) => relay.onDiscordBulkDelete(channel.id, [...messages.keys()]));
-discord.once(Events.ClientReady, (client) => log.info('Discord ready', {user: client.user.tag}));
+discord.on(Events.ChannelCreate, (channel) => {
+	if ('guild' in channel) syncDiscord(channel.guild.id, 'CHANNEL_CREATE');
+});
+discord.on(Events.ChannelUpdate, (_previous, channel) => {
+	if ('guild' in channel) syncDiscord(channel.guild.id, 'CHANNEL_UPDATE');
+});
+discord.once(Events.ClientReady, (client) => {
+	log.info('Discord ready', {user: client.user.tag});
+	autoBridge.syncAll().catch((error: unknown) => log.warn('Auto-bridge sync failed', {event: 'CLIENT_READY', error: errorMessage(error)}));
+});
 discord.on(Events.Error, (error) => log.warn('Discord client error', {error: error.message}));
-
-const access = new Access(fluxer, fluxerCache, discord);
 const app = createWebApp({
 	config,
 	store,
@@ -64,6 +79,7 @@ const app = createWebApp({
 	fluxerCache,
 	access,
 	relay,
+	autoBridge,
 	fluxerOAuth: config.fluxer.clientSecret
 		? new FluxerOAuth(fluxer, config.fluxer.applicationId, config.fluxer.clientSecret, config.publicUrl)
 		: undefined,

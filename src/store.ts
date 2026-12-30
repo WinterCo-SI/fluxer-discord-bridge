@@ -9,6 +9,7 @@ export interface GuildLink {
 	readonly fluxerGuildId: string;
 	readonly discordGuildId: string;
 	readonly discordGuildName: string;
+	readonly autoBridge: boolean;
 	readonly createdBy: string;
 	readonly createdAt: number;
 }
@@ -46,6 +47,7 @@ CREATE TABLE IF NOT EXISTS guild_links (
 	fluxer_guild_id TEXT NOT NULL,
 	discord_guild_id TEXT NOT NULL,
 	discord_guild_name TEXT NOT NULL,
+	auto_bridge INTEGER NOT NULL DEFAULT 0,
 	created_by TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	UNIQUE (fluxer_guild_id, discord_guild_id)
@@ -94,6 +96,7 @@ function toLink(row: Row): GuildLink {
 		fluxerGuildId: String(row.fluxer_guild_id),
 		discordGuildId: String(row.discord_guild_id),
 		discordGuildName: String(row.discord_guild_name),
+		autoBridge: Number(row.auto_bridge) === 1,
 		createdBy: String(row.created_by),
 		createdAt: Number(row.created_at),
 	};
@@ -133,6 +136,11 @@ export class Store {
 		this.db = new DatabaseSync(path);
 		this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
 		this.db.exec(SCHEMA);
+		// Databases created before auto-bridging lack the column.
+		const linkColumns = this.db.prepare('PRAGMA table_info(guild_links)').all() as Array<{name: string}>;
+		if (!linkColumns.some((column) => column.name === 'auto_bridge')) {
+			this.db.exec('ALTER TABLE guild_links ADD COLUMN auto_bridge INTEGER NOT NULL DEFAULT 0');
+		}
 		this.reloadBridgeIndex();
 	}
 
@@ -173,6 +181,16 @@ export class Store {
 		).map(toLink);
 	}
 
+	listLinksByDiscordGuild(discordGuildId: string): Array<GuildLink> {
+		return (
+			this.db.prepare('SELECT * FROM guild_links WHERE discord_guild_id = ? ORDER BY id').all(discordGuildId) as Array<Row>
+		).map(toLink);
+	}
+
+	listAutoLinks(): Array<GuildLink> {
+		return (this.db.prepare('SELECT * FROM guild_links WHERE auto_bridge = 1 ORDER BY id').all() as Array<Row>).map(toLink);
+	}
+
 	getLink(id: number): GuildLink | undefined {
 		const row = this.db.prepare('SELECT * FROM guild_links WHERE id = ?').get(id) as Row | undefined;
 		return row ? toLink(row) : undefined;
@@ -190,6 +208,11 @@ export class Store {
 			.prepare('SELECT * FROM guild_links WHERE fluxer_guild_id = ? AND discord_guild_id = ?')
 			.get(input.fluxerGuildId, input.discordGuildId) as Row;
 		return toLink(row);
+	}
+
+	setLinkAutoBridge(id: number, enabled: boolean): GuildLink | undefined {
+		this.db.prepare('UPDATE guild_links SET auto_bridge = ? WHERE id = ?').run(enabled ? 1 : 0, id);
+		return this.getLink(id);
 	}
 
 	deleteLink(id: number): void {

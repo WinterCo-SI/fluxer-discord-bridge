@@ -38,6 +38,33 @@ export function guildPermissions(guild: FluxerGuild, userId: string, member: Flu
 	return permissions & Permission.ADMINISTRATOR ? ~0n : permissions;
 }
 
+/**
+ * Permissions in one channel: guild permissions with the channel's overwrites
+ * applied in Fluxer's order (@everyone, the member's roles, the member).
+ * Category overwrites are not inherited here; Fluxer copies them onto the
+ * channel when they change.
+ */
+export function channelPermissions(guild: FluxerGuild, userId: string, member: FluxerMember, channel: FluxerChannel): bigint {
+	const base = guildPermissions(guild, userId, member);
+	if ((base & Permission.ADMINISTRATOR) !== 0n) return ~0n;
+	let permissions = base;
+	const overwrites = channel.permission_overwrites ?? [];
+	const everyone = overwrites.find((overwrite) => overwrite.type === 0 && overwrite.id === guild.id);
+	if (everyone) permissions = (permissions & ~everyone.deny) | everyone.allow;
+	const held = new Set(member.roles);
+	let allow = 0n;
+	let deny = 0n;
+	for (const overwrite of overwrites) {
+		if (overwrite.type !== 0 || !held.has(overwrite.id)) continue;
+		allow |= overwrite.allow;
+		deny |= overwrite.deny;
+	}
+	permissions = (permissions & ~deny) | allow;
+	const own = overwrites.find((overwrite) => overwrite.type === 1 && overwrite.id === userId);
+	if (own) permissions = (permissions & ~own.deny) | own.allow;
+	return permissions;
+}
+
 /** Keeps the guilds, roles and channels the bot sees, fed by gateway dispatches. */
 export class FluxerCache {
 	private readonly guilds = new Map<string, FluxerGuild>();

@@ -33,6 +33,7 @@ interface TestEnv {
 		prepare: Mock<() => Promise<undefined>>;
 		teardown: Mock<() => Promise<undefined>>;
 	};
+	readonly autoBridge: {syncLink: Mock<(link: unknown) => Promise<number>>};
 }
 
 function setup(): TestEnv {
@@ -58,6 +59,13 @@ function setup(): TestEnv {
 		canManageFluxerGuild: async (guildId: string, userId: string) => guildId === '100' && userId === MANAGER,
 		manageableFluxerGuilds: async (userId: string) => (userId === MANAGER ? [cache.getGuild('100')] : []),
 		fluxerBotMissing: async () => [],
+		fluxerChannels: async (guildId: string) =>
+			guildId === '100'
+				? [
+						{id: '1001', name: 'general', category: null, missing: [] as Array<string>},
+						{id: '1002', name: 'announcements', category: null, missing: ['Send Messages']},
+					]
+				: [],
 		discordGuild: (id: string) => (id === '900' ? discordGuild : undefined),
 		discordChannels: (id: string) =>
 			id === '900' ? [{id: '9001', name: 'general', category: null, missing: [] as Array<string>}] : [],
@@ -68,6 +76,7 @@ function setup(): TestEnv {
 		prepare: vi.fn(async () => undefined),
 		teardown: vi.fn(async () => undefined),
 	};
+	const autoBridge = {syncLink: vi.fn(async () => 0)};
 	const app = createWebApp({
 		config,
 		store,
@@ -75,11 +84,12 @@ function setup(): TestEnv {
 		fluxerCache: cache,
 		access,
 		relay,
+		autoBridge,
 		fluxerOAuth: undefined,
 		discordOAuth: {authorizeUrl: () => 'https://discord.test/oauth'} as unknown as DiscordOAuth,
 		saml: undefined,
 	});
-	return {store, app, relay};
+	return {store, app, relay, autoBridge};
 }
 
 /** Starts a session, then fills it in directly in the store. */
@@ -167,6 +177,42 @@ describe('web console', () => {
 
 		await post(env, cookie, '/guilds/100/bridges', {...fields, _csrf: CSRF});
 		expect(env.store.listBridges('100')).toHaveLength(1);
+	});
+
+	it('refuses a Fluxer channel where the bot lacks channel permissions', async () => {
+		const link = env.store.createLink({fluxerGuildId: '100', discordGuildId: '900', discordGuildName: 'D', createdBy: MANAGER});
+		const cookie = await signIn(env, MANAGER);
+		const page = await (await env.app.request('/guilds/100', {headers: {Cookie: cookie}})).text();
+		expect(page).toContain('bot needs Send Messages');
+		await post(env, cookie, '/guilds/100/bridges', {
+			_csrf: CSRF,
+			link_id: String(link.id),
+			fluxer_channel_id: '1002',
+			discord_channel_id: '9001',
+			direction: 'both',
+		});
+		expect(env.store.listBridges('100')).toEqual([]);
+		expect(env.relay.prepare).not.toHaveBeenCalled();
+		const after = await (await env.app.request('/guilds/100', {headers: {Cookie: cookie}})).text();
+		expect(after).toContain('The Fluxer bot needs Send Messages in #announcements.');
+	});
+
+	it('toggles auto-bridging on a link and syncs it when turned on', async () => {
+		const link = env.store.createLink({fluxerGuildId: '100', discordGuildId: '900', discordGuildName: 'D', createdBy: MANAGER});
+		const cookie = await signIn(env, MANAGER);
+		env.autoBridge.syncLink.mockResolvedValueOnce(2);
+		const response = await post(env, cookie, `/guilds/100/links/${link.id}/auto`, {_csrf: CSRF, auto_bridge: '1'});
+		expect(response.status).toBe(303);
+		expect(env.store.getLink(link.id)?.autoBridge).toBe(true);
+		expect(env.autoBridge.syncLink).toHaveBeenCalledOnce();
+		expect(env.autoBridge.syncLink.mock.calls[0]?.[0]).toMatchObject({id: link.id, autoBridge: true});
+		const page = await (await env.app.request('/guilds/100', {headers: {Cookie: cookie}})).text();
+		expect(page).toContain('Auto-bridge: on');
+		expect(page).toContain('Bridged 2 same-name channels.');
+
+		await post(env, cookie, `/guilds/100/links/${link.id}/auto`, {_csrf: CSRF, auto_bridge: '0'});
+		expect(env.store.getLink(link.id)?.autoBridge).toBe(false);
+		expect(env.autoBridge.syncLink).toHaveBeenCalledOnce();
 	});
 
 	it('drops a bridge when its webhooks cannot be created', async () => {

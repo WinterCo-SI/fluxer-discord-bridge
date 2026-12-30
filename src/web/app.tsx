@@ -4,6 +4,7 @@ import {type Context, Hono} from 'hono';
 import {secureHeaders} from 'hono/secure-headers';
 import {z} from 'zod';
 import type {Access} from '../access.ts';
+import type {AutoBridge} from '../autobridge.ts';
 import type {DiscordOAuth, FluxerOAuth, SamlLogin} from '../auth/providers.ts';
 import type {Config} from '../config.ts';
 import type {FluxerCache} from '../fluxer/cache.ts';
@@ -34,6 +35,7 @@ export interface WebDeps {
 	readonly fluxerCache: FluxerCache;
 	readonly access: Access;
 	readonly relay: Pick<Relay, 'prepare' | 'teardown'>;
+	readonly autoBridge: Pick<AutoBridge, 'syncLink'>;
 	readonly fluxerOAuth: FluxerOAuth | undefined;
 	readonly discordOAuth: DiscordOAuth;
 	readonly saml: SamlLogin | undefined;
@@ -52,12 +54,13 @@ const UpdateBridgeForm = z.object({
 	relay_bots: z.literal('1').optional(),
 });
 const LinkForm = z.object({discord_guild_id: z.string().regex(/^\d+$/)});
+const AutoBridgeForm = z.object({auto_bridge: z.enum(['0', '1'])});
 const SnowflakeParam = z.string().regex(/^\d+$/);
 
 type Ctx = Context<SessionEnv>;
 
 export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
-	const {config, store, fluxer, fluxerCache, access, relay} = deps;
+	const {config, store, fluxer, fluxerCache, access, relay, autoBridge} = deps;
 	const app = new Hono<SessionEnv>();
 
 	app.use(
@@ -228,11 +231,15 @@ export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
 		const fluxerBridged = new Set(bridges.map((bridge) => bridge.fluxerChannelId));
 		const discordBridged = new Set(bridges.map((bridge) => bridge.discordChannelId));
 
-		const fluxerChannels: Array<ChannelOption> = fluxerCache.textChannels(guild.id).map(({channel, category}) => ({
+		const fluxerChannels: Array<ChannelOption> = (await access.fluxerChannels(guild.id)).map((channel) => ({
 			id: channel.id,
-			name: channel.name ?? channel.id,
-			category,
-			unavailable: fluxerBridged.has(channel.id) ? 'already bridged' : undefined,
+			name: channel.name,
+			category: channel.category,
+			unavailable: fluxerBridged.has(channel.id)
+				? 'already bridged'
+				: channel.missing.length > 0
+					? `bot needs ${channel.missing.join(', ')}`
+					: undefined,
 		}));
 		const linkViews: Array<LinkView> = links.map((link) => {
 			const discordGuild = access.discordGuild(link.discordGuildId);
@@ -241,6 +248,7 @@ export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
 				name: discordGuild?.name ?? link.discordGuildName,
 				iconUrl: discordGuild ? (discordGuild.iconURL({size: 128, extension: 'png'}) ?? undefined) : undefined,
 				botPresent: Boolean(discordGuild),
+				autoBridge: link.autoBridge,
 				inviteUrl: access.discordInviteUrl(config.discord.clientId, link.discordGuildId),
 				discordChannels: access.discordChannels(link.discordGuildId).map((channel) => ({
 					id: channel.id,
@@ -367,6 +375,37 @@ export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
 		return c.redirect(back, 303);
 	});
 
+	app.post('/guilds/:guildId/links/:linkId/auto', async (c) => {
+		const managed = await managedGuild(c);
+		if (!managed) return denied(c);
+		const back = `/guilds/${managed.guild.id}`;
+		const parsed = AutoBridgeForm.safeParse(await readForm(c));
+		if (!parsed.success) return badForm(c, back);
+		const link = store.getLink(Number(c.req.param('linkId')));
+		if (!link || link.fluxerGuildId !== managed.guild.id) return badForm(c, back);
+		const enabled = parsed.data.auto_bridge === '1';
+		const updated = store.setLinkAutoBridge(link.id, enabled);
+		if (!enabled || !updated) {
+			flash(c, 'ok', 'Auto-bridge is off. Existing bridges are kept.');
+			return c.redirect(back, 303);
+		}
+		let created = 0;
+		try {
+			created = await autoBridge.syncLink(updated);
+		} catch (error) {
+			log.warn('Auto-bridge sync failed', {link: link.id, error: errorMessage(error)});
+		}
+		log.info('Toggled auto-bridge', {link: link.id, enabled, created, by: managed.user.id});
+		flash(
+			c,
+			'ok',
+			created > 0
+				? `Auto-bridge is on. Bridged ${created} same-name channel${created === 1 ? '' : 's'}.`
+				: 'Auto-bridge is on. No same-name channels to bridge right now.',
+		);
+		return c.redirect(back, 303);
+	});
+
 	app.post('/guilds/:guildId/links/:linkId/delete', async (c) => {
 		const managed = await managedGuild(c);
 		if (!managed) return denied(c);
@@ -397,23 +436,27 @@ export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
 		const form = parsed.data;
 		const link = store.getLink(form.link_id);
 		if (!link || link.fluxerGuildId !== managed.guild.id) return badForm(c, back);
-		const fluxerChannel = fluxerCache.textChannels(managed.guild.id).find(({channel}) => channel.id === form.fluxer_channel_id);
+		const fluxerChannel = (await access.fluxerChannels(managed.guild.id)).find((channel) => channel.id === form.fluxer_channel_id);
 		const discordChannel = access.discordChannels(link.discordGuildId).find((channel) => channel.id === form.discord_channel_id);
 		if (!fluxerChannel || !discordChannel) {
 			flash(c, 'error', 'One of those channels no longer exists.');
+			return c.redirect(back, 303);
+		}
+		if (fluxerChannel.missing.length > 0) {
+			flash(c, 'error', `The Fluxer bot needs ${fluxerChannel.missing.join(', ')} in #${fluxerChannel.name}.`);
 			return c.redirect(back, 303);
 		}
 		if (discordChannel.missing.length > 0) {
 			flash(c, 'error', `The Discord bot needs ${discordChannel.missing.join(', ')} in #${discordChannel.name}.`);
 			return c.redirect(back, 303);
 		}
-		if (store.bridgeForFluxerChannel(fluxerChannel.channel.id) || store.bridgeForDiscordChannel(discordChannel.id)) {
+		if (store.bridgeForFluxerChannel(fluxerChannel.id) || store.bridgeForDiscordChannel(discordChannel.id)) {
 			flash(c, 'error', 'One of those channels is already bridged. Each channel can be in one bridge.');
 			return c.redirect(back, 303);
 		}
 		const bridge = store.createBridge({
 			linkId: link.id,
-			fluxerChannelId: fluxerChannel.channel.id,
+			fluxerChannelId: fluxerChannel.id,
 			discordChannelId: discordChannel.id,
 			direction: form.direction,
 			relayBots: form.relay_bots === '1',
@@ -429,7 +472,7 @@ export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
 			return c.redirect(back, 303);
 		}
 		log.info('Created bridge', {bridge: bridge.id, fluxer_channel: bridge.fluxerChannelId, discord_channel: bridge.discordChannelId, by: managed.user.id});
-		flash(c, 'ok', `Bridged #${fluxerChannel.channel.name} with #${discordChannel.name}. New messages are relayed from now on.`);
+		flash(c, 'ok', `Bridged #${fluxerChannel.name} with #${discordChannel.name}. New messages are relayed from now on.`);
 		return c.redirect(back, 303);
 	});
 

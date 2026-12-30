@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import {ChannelType, type Client, type Guild, PermissionFlagsBits} from 'discord.js';
-import {type FluxerCache, guildPermissions, Permission} from './fluxer/cache.ts';
+import {type FluxerCache, channelPermissions, guildPermissions, Permission} from './fluxer/cache.ts';
 import {FluxerApiError, type FluxerRest} from './fluxer/rest.ts';
 import type {FluxerGuild, FluxerMember} from './fluxer/schemas.ts';
 
@@ -70,6 +70,21 @@ export class Access {
 		const member = guild && botId ? await this.member(guildId, botId) : null;
 		const granted = guild && botId && member ? guildPermissions(guild, botId, member) : 0n;
 		return FLUXER_BOT_PERMISSIONS.filter(([bit]) => (granted & bit) === 0n).map(([, name]) => name);
+	}
+
+	/** Fluxer text channels with what the bot is missing in each, channel overwrites included. */
+	async fluxerChannels(
+		guildId: string,
+	): Promise<Array<{id: string; name: string; category: string | null; missing: Array<string>}>> {
+		const guild = this.cache.getGuild(guildId);
+		if (!guild) return [];
+		const botId = this.cache.botUserId;
+		const member = botId ? await this.member(guildId, botId) : null;
+		return this.cache.textChannels(guildId).map(({channel, category}) => {
+			const granted = botId && member ? channelPermissions(guild, botId, member, channel) : 0n;
+			const missing = FLUXER_BOT_PERMISSIONS.filter(([bit]) => (granted & bit) === 0n).map(([, name]) => name);
+			return {id: channel.id, name: channel.name ?? channel.id, category, missing};
+		});
 	}
 
 	discordGuild(guildId: string): Guild | undefined {

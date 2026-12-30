@@ -160,6 +160,7 @@ export interface LinkView {
 	readonly name: string;
 	readonly iconUrl?: string;
 	readonly botPresent: boolean;
+	readonly autoBridge: boolean;
 	readonly discordChannels: Array<ChannelOption>;
 	readonly inviteUrl: string;
 }
@@ -393,17 +394,30 @@ export const GuildPage: FC<{
 									</div>
 								</div>
 							</div>
-							<form
-								class="inline"
-								method="post"
-								action={`/guilds/${guild.id}/links/${link.id}/delete`}
-								onsubmit="return confirm('Unlink this Discord server? Every bridge to it is removed too.')"
-							>
-								<Csrf viewer={viewer} />
-								<button class="btn danger sm" type="submit">
-									Unlink
-								</button>
-							</form>
+							<div class="row">
+								<form class="inline" method="post" action={`/guilds/${guild.id}/links/${link.id}/auto`}>
+									<Csrf viewer={viewer} />
+									<input type="hidden" name="auto_bridge" value={link.autoBridge ? '0' : '1'} />
+									<button
+										class={`btn sm${link.autoBridge ? '' : ' secondary'}`}
+										type="submit"
+										title="Bridge channels with the same name on both sides automatically"
+									>
+										{link.autoBridge ? 'Auto-bridge: on' : 'Auto-bridge: off'}
+									</button>
+								</form>
+								<form
+									class="inline"
+									method="post"
+									action={`/guilds/${guild.id}/links/${link.id}/delete`}
+									onsubmit="return confirm('Unlink this Discord server? Every bridge to it is removed too.')"
+								>
+									<Csrf viewer={viewer} />
+									<button class="btn danger sm" type="submit">
+										Unlink
+									</button>
+								</form>
+							</div>
 						</div>
 					))}
 				</div>
