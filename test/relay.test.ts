@@ -72,16 +72,14 @@ function discordMessage(fields: Record<string, unknown>): Message {
 }
 
 describe('relay', () => {
-	it('posts Discord messages into Fluxer as the bot with the sender name and avatar', async () => {
+	it('posts Discord messages into Fluxer as the bot with the sender name in the text', async () => {
 		const {store, relay, sendMessage} = setup();
 		relay.onDiscordCreate(discordMessage({}));
 		await relay.drain();
 		expect(sendMessage).toHaveBeenCalledWith(
 			'1001',
 			{
-				content: 'hi @Bob',
-				username: 'Ada',
-				avatar_url: 'https://cdn.discord.test/a.png',
+				content: '**Ada**: hi @Bob',
 				allowed_mentions: {parse: []},
 			},
 			[],

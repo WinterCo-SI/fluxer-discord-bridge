@@ -6,7 +6,7 @@ A sidecar service that relays messages between Fluxer channels and Discord chann
 - A link can turn on **auto-bridge**: channels with the same name (ignoring case, spaces, dashes and underscores) on both sides are bridged automatically when each side has exactly one such channel. It runs when turned on and whenever a channel is created or renamed.
 - New messages, edits and deletes are relayed. Attachments are re-uploaded when they fit the target's size limit and sent as links otherwise. Replies show a one-line quote linking to the copy on the other side.
 - Mentions and custom emoji that only resolve on one side become plain `@name`, `#channel` and `:emoji:` text; a mention of another bridged channel becomes a native channel mention. Relayed messages never ping anyone.
-- On Discord, Fluxer messages are posted through a webhook the bridge creates, with the sender's name and avatar. On Fluxer, the bridge bot posts Discord messages itself with a per-message `username` and `avatar_url`, a bot feature of the WinterCo Fluxer fork; upstream Fluxer rejects those fields.
+- On Discord, Fluxer messages are posted through a webhook the bridge creates, with the sender's name and avatar. On Fluxer, the bridge bot posts Discord messages itself and starts each one with the sender's name in bold, because Fluxer bots can't set a name per message. This needs no fork changes.
 
 ## Who can configure what
 

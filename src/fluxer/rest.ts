@@ -36,11 +36,9 @@ export interface OutgoingFile {
 	readonly description?: string;
 }
 
-/** A bot message with a per-message author name and avatar (a Fluxer fork feature for bots). */
+/** A message the bridge bot posts on Fluxer. */
 export interface OutgoingMessage {
 	readonly content?: string;
-	readonly username?: string;
-	readonly avatar_url?: string;
 	readonly allowed_mentions?: {parse: Array<string>};
 }
 

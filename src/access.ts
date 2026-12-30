@@ -11,7 +11,7 @@ const MEMBER_TTL_MS = 30_000;
 const DISCORD_BOT_PERMISSIONS =
 	PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory | PermissionFlagsBits.ManageWebhooks;
 
-/** The Fluxer bot posts copies itself, with a per-message name and avatar. */
+/** The Fluxer bot posts copies itself. */
 const FLUXER_BOT_PERMISSIONS: ReadonlyArray<[bigint, string]> = [
 	[Permission.VIEW_CHANNEL, 'View Channel'],
 	[Permission.SEND_MESSAGES, 'Send Messages'],

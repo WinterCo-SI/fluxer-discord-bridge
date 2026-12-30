@@ -14,7 +14,7 @@ import {FluxerApiError, type FluxerRest, type OutgoingFile} from '../fluxer/rest
 import {type FluxerMessage, MessageDeleteBulkSchema, MessageDeleteSchema, MessageSchema} from '../fluxer/schemas.ts';
 import {errorMessage, log} from '../log.ts';
 import type {Bridge, Store} from '../store.ts';
-import {convertMarkup, discordWebhookName, fluxerWebhookName, replyQuote, splitContent} from './format.ts';
+import {convertMarkup, discordWebhookName, fluxerAuthorPrefix, replyQuote, splitContent} from './format.ts';
 
 const DISCORD_CONTENT_LIMIT = 2000;
 // Bot messages follow the guild's message length limit, which is at least 2,000.
@@ -107,8 +107,8 @@ export class Relay {
 
 	// ----- Discord webhook --------------------------------------------------
 	// Discord bots can't set a name per message, so Fluxer messages go out
-	// through a webhook there. On Fluxer the bot posts itself with a
-	// per-message username and avatar.
+	// through a webhook there. On Fluxer the bot posts itself and puts the
+	// sender's name at the start of the message.
 
 	/** Creates the Discord webhook when the bridge has none. Throws with a readable reason when the bot lacks permissions. */
 	async prepare(bridge: Bridge): Promise<void> {
@@ -399,15 +399,14 @@ export class Relay {
 		const {files, links} = await collectFiles(attachments, this.limits.fluxerMaxUploadBytes);
 		const body = joinBody((await this.discordReplyQuote(bridge, message)) + this.discordText(message), ...links);
 		if (body === '' && files.length === 0) return;
-		const username = fluxerWebhookName(this.discordDisplayName(message));
-		const avatarUrl = (message.member ?? message.author).displayAvatarURL({extension: 'png', size: 128});
-		const parts = body === '' ? [''] : splitContent(body, FLUXER_CONTENT_LIMIT);
+		const prefix = fluxerAuthorPrefix(this.discordDisplayName(message));
+		const parts = body === '' ? [''] : splitContent(body, FLUXER_CONTENT_LIMIT - prefix.length);
 		for (const [index, part] of parts.entries()) {
 			const isLast = index === parts.length - 1;
 			const sent = await this.fluxer
 				.sendMessage(
 					bridge.fluxerChannelId,
-					{content: part || undefined, username, avatar_url: avatarUrl, allowed_mentions: {parse: []}},
+					{content: `${prefix}${part}`, allowed_mentions: {parse: []}},
 					isLast ? files : [],
 				)
 				.catch((error: unknown) => {

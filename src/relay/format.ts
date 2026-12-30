@@ -54,10 +54,10 @@ export function discordWebhookName(name: string, suffix = ''): string {
 	return `${cleaned.slice(0, 80 - suffix.length)}${suffix}`;
 }
 
-/** Fluxer webhook names are 1-80 characters. */
-export function fluxerWebhookName(name: string, suffix = ''): string {
-	const cleaned = name.replace(/\s+/g, ' ').trim() || 'Discord user';
-	return `${cleaned.slice(0, 80 - suffix.length)}${suffix}`;
+/** The bold "Name: " that opens a Discord message posted by the bot, since a Fluxer bot can't set a name per message. */
+export function fluxerAuthorPrefix(name: string): string {
+	const cleaned = name.replace(/\s+/g, ' ').trim().slice(0, 80).replace(/[\\*_~`|>[\]]/g, '\\$&') || 'Discord user';
+	return `**${cleaned}**: `;
 }
 
 /** A one-line quote of the message being replied to, since webhooks can't reply across platforms. */
