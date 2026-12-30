@@ -239,7 +239,7 @@ export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
 			return {
 				id: link.id,
 				name: discordGuild?.name ?? link.discordGuildName,
-				iconUrl: discordGuild ? (discordGuild.iconURL({size: 96, extension: 'png'}) ?? undefined) : undefined,
+				iconUrl: discordGuild ? (discordGuild.iconURL({size: 128, extension: 'png'}) ?? undefined) : undefined,
 				botPresent: Boolean(discordGuild),
 				inviteUrl: access.discordInviteUrl(config.discord.clientId, link.discordGuildId),
 				discordChannels: access.discordChannels(link.discordGuildId).map((channel) => ({
