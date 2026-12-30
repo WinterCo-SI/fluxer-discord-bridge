@@ -41,7 +41,7 @@ const relay = new Relay({
 });
 
 const access = new Access(fluxer, fluxerCache, discord);
-const autoBridge = new AutoBridge({store, fluxerCache, access, relay});
+const autoBridge = new AutoBridge({store, fluxerCache, access});
 const syncDiscord = (guildId: string, event: string) => {
 	autoBridge.syncDiscordGuild(guildId).catch((error: unknown) => log.warn('Auto-bridge sync failed', {event, guild: guildId, error: errorMessage(error)}));
 };
@@ -78,7 +78,6 @@ const app = createWebApp({
 	fluxer,
 	fluxerCache,
 	access,
-	relay,
 	autoBridge,
 	fluxerOAuth: config.fluxer.clientSecret
 		? new FluxerOAuth(fluxer, config.fluxer.applicationId, config.fluxer.clientSecret, config.publicUrl)

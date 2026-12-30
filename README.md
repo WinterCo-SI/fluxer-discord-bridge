@@ -4,9 +4,9 @@ A sidecar service that relays messages between Fluxer channels and Discord chann
 
 - Each bridge pairs one Fluxer channel with one Discord channel, both ways or one way.
 - A link can turn on **auto-bridge**: channels with the same name (ignoring case, spaces, dashes and underscores) on both sides are bridged automatically when each side has exactly one such channel. It runs when turned on and whenever a channel is created or renamed.
-- New messages, edits and deletes are relayed. Attachments are re-uploaded when they fit the target's size limit and sent as links otherwise. A reply on Discord becomes a real reply on Fluxer. Discord webhooks can't reply, so a reply on Fluxer shows on Discord as a small reply line with the original sender and a jump link; it falls back to a quote on Fluxer too when the replied-to message was never bridged.
+- New messages, edits and deletes are relayed. Attachments are re-uploaded when they fit the target's size limit and sent as links otherwise. A reply on either side becomes a real reply to the other side's copy of the message; it falls back to a one-line quote when the replied-to message was never bridged or is gone.
 - Mentions and custom emoji that only resolve on one side become plain `@name`, `#channel` and `:emoji:` text; a mention of another bridged channel becomes a native channel mention. Relayed messages never ping anyone.
-- On Discord, Fluxer messages are posted through a webhook the bridge creates, with the sender's name and avatar. On Fluxer, the bridge bot posts Discord messages itself and starts each one with the sender's name in bold, because Fluxer bots can't set a name per message. This needs no fork changes.
+- Each bot posts the other side's messages itself and starts each one with the sender's name in bold, because bots can't set a name per message. No webhooks, and no fork changes.
 
 ## Who can configure what
 
@@ -18,7 +18,7 @@ A sidecar service that relays messages between Fluxer channels and Discord chann
 ## Setup
 
 1. **Fluxer**: create an application with a bot. Add `${PUBLIC_URL}/auth/fluxer/callback` as a redirect URI, and note the bot token and client secret. The bot needs View Channel, Send Messages, Attach Files and Read Message History; the console offers an invite link with those. Channel overwrites count too: the console checks the bot's permissions in each channel and disables channels where the bot is missing any.
-2. **Discord**: create an application with a bot, turn on the **Message Content** intent, and add `${PUBLIC_URL}/auth/discord/callback` as an OAuth2 redirect. The bot needs View Channel, Read Message History and Manage Webhooks; the console offers an invite link per server.
+2. **Discord**: create an application with a bot, turn on the **Message Content** intent, and add `${PUBLIC_URL}/auth/discord/callback` as an OAuth2 redirect. The bot needs View Channel, Read Message History, Send Messages and Attach Files; the console offers an invite link per server.
 3. **SAML** (optional): register the bridge as a service provider at the IdP with entity ID `SAML_ENTITY_ID` (default `PUBLIC_URL`) and ACS `${PUBLIC_URL}/auth/saml/acs`, signing responses and assertions, with the same NameID source as Fluxer's SP. SP metadata is at `/auth/saml/metadata`.
 4. Copy `.env.example` to `.env`, fill it in, and run:
 

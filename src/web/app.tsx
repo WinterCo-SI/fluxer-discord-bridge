@@ -10,7 +10,6 @@ import type {Config} from '../config.ts';
 import type {FluxerCache} from '../fluxer/cache.ts';
 import type {FluxerRest} from '../fluxer/rest.ts';
 import {errorMessage, log} from '../log.ts';
-import type {Relay} from '../relay/relay.ts';
 import type {Store} from '../store.ts';
 import {randomToken, rotateSession, type SessionEnv, sessionMiddleware} from './session.ts';
 import {
@@ -34,7 +33,6 @@ export interface WebDeps {
 	readonly fluxer: FluxerRest;
 	readonly fluxerCache: FluxerCache;
 	readonly access: Access;
-	readonly relay: Pick<Relay, 'prepare' | 'teardown'>;
 	readonly autoBridge: Pick<AutoBridge, 'syncLink'>;
 	readonly fluxerOAuth: FluxerOAuth | undefined;
 	readonly discordOAuth: DiscordOAuth;
@@ -60,7 +58,7 @@ const SnowflakeParam = z.string().regex(/^\d+$/);
 type Ctx = Context<SessionEnv>;
 
 export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
-	const {config, store, fluxer, fluxerCache, access, relay, autoBridge} = deps;
+	const {config, store, fluxer, fluxerCache, access, autoBridge} = deps;
 	const app = new Hono<SessionEnv>();
 
 	app.use(
@@ -413,9 +411,6 @@ export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
 		if (!(await readForm(c))) return badForm(c, back);
 		const link = store.getLink(Number(c.req.param('linkId')));
 		if (!link || link.fluxerGuildId !== managed.guild.id) return badForm(c, back);
-		for (const bridge of store.listBridges(managed.guild.id).filter((b) => b.linkId === link.id)) {
-			await relay.teardown(bridge);
-		}
 		store.deleteLink(link.id);
 		log.info('Unlinked Discord server', {fluxer_guild: managed.guild.id, discord_guild: link.discordGuildId, by: managed.user.id});
 		flash(c, 'ok', `Unlinked ${link.discordGuildName}.`);
@@ -462,15 +457,6 @@ export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
 			relayBots: form.relay_bots === '1',
 			createdBy: managed.user.id,
 		});
-		try {
-			await relay.prepare(bridge);
-		} catch (error) {
-			const created = store.getBridge(bridge.id);
-			if (created) await relay.teardown(created);
-			store.deleteBridge(bridge.id);
-			flash(c, 'error', `Couldn't set up the bridge: ${errorMessage(error)}`);
-			return c.redirect(back, 303);
-		}
 		log.info('Created bridge', {bridge: bridge.id, fluxer_channel: bridge.fluxerChannelId, discord_channel: bridge.discordChannelId, by: managed.user.id});
 		flash(c, 'ok', `Bridged #${fluxerChannel.name} with #${discordChannel.name}. New messages are relayed from now on.`);
 		return c.redirect(back, 303);
@@ -501,7 +487,6 @@ export function createWebApp(deps: WebDeps): Hono<SessionEnv> {
 		const back = `/guilds/${managed.guild.id}`;
 		const bridge = bridgeOf(managed, c.req.param('bridgeId'));
 		if (!(await readForm(c)) || !bridge) return badForm(c, back);
-		await relay.teardown(bridge);
 		store.deleteBridge(bridge.id);
 		log.info('Removed bridge', {bridge: bridge.id, by: managed.user.id});
 		flash(c, 'ok', 'Bridge removed.');

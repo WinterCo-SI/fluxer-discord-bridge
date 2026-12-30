@@ -7,9 +7,12 @@ import type {FluxerGuild, FluxerMember} from './fluxer/schemas.ts';
 
 const MEMBER_TTL_MS = 30_000;
 
-/** The Discord bot posts through webhooks. */
+/** The Discord bot posts copies itself. */
 const DISCORD_BOT_PERMISSIONS =
-	PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory | PermissionFlagsBits.ManageWebhooks;
+	PermissionFlagsBits.ViewChannel |
+	PermissionFlagsBits.ReadMessageHistory |
+	PermissionFlagsBits.SendMessages |
+	PermissionFlagsBits.AttachFiles;
 
 /** The Fluxer bot posts copies itself. */
 const FLUXER_BOT_PERMISSIONS: ReadonlyArray<[bigint, string]> = [
@@ -107,7 +110,8 @@ export class Access {
 				const missing: Array<string> = [];
 				if (!permissions.has(PermissionFlagsBits.ViewChannel)) missing.push('View Channel');
 				if (!permissions.has(PermissionFlagsBits.ReadMessageHistory)) missing.push('Read Message History');
-				if (!permissions.has(PermissionFlagsBits.ManageWebhooks)) missing.push('Manage Webhooks');
+				if (!permissions.has(PermissionFlagsBits.SendMessages)) missing.push('Send Messages');
+				if (!permissions.has(PermissionFlagsBits.AttachFiles)) missing.push('Attach Files');
 				return {id: channel.id, name: channel.name, category: channel.parent?.name ?? null, missing};
 			});
 	}

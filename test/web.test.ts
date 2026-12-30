@@ -29,10 +29,6 @@ const config = loadConfig({
 interface TestEnv {
 	readonly store: Store;
 	readonly app: Hono<SessionEnv>;
-	readonly relay: {
-		prepare: Mock<() => Promise<undefined>>;
-		teardown: Mock<() => Promise<undefined>>;
-	};
 	readonly autoBridge: {syncLink: Mock<(link: unknown) => Promise<number>>};
 }
 
@@ -72,10 +68,6 @@ function setup(): TestEnv {
 		discordInviteUrl: () => 'https://discord.test/invite',
 		fluxerInviteUrl: () => 'https://fluxer.test/invite',
 	} as unknown as Access;
-	const relay = {
-		prepare: vi.fn(async () => undefined),
-		teardown: vi.fn(async () => undefined),
-	};
 	const autoBridge = {syncLink: vi.fn(async () => 0)};
 	const app = createWebApp({
 		config,
@@ -83,13 +75,12 @@ function setup(): TestEnv {
 		fluxer: {endpoints: {api: '', gateway: '', media: 'https://media.test', webapp: ''}} as unknown as FluxerRest,
 		fluxerCache: cache,
 		access,
-		relay,
 		autoBridge,
 		fluxerOAuth: undefined,
 		discordOAuth: {authorizeUrl: () => 'https://discord.test/oauth'} as unknown as DiscordOAuth,
 		saml: undefined,
 	});
-	return {store, app, relay, autoBridge};
+	return {store, app, autoBridge};
 }
 
 /** Starts a session, then fills it in directly in the store. */
@@ -173,7 +164,6 @@ describe('web console', () => {
 		expect(response.status).toBe(303);
 		const [bridge] = env.store.listBridges('100');
 		expect(bridge).toMatchObject({fluxerChannelId: '1001', discordChannelId: '9001', direction: 'both'});
-		expect(env.relay.prepare).toHaveBeenCalledOnce();
 
 		await post(env, cookie, '/guilds/100/bridges', {...fields, _csrf: CSRF});
 		expect(env.store.listBridges('100')).toHaveLength(1);
@@ -192,7 +182,6 @@ describe('web console', () => {
 			direction: 'both',
 		});
 		expect(env.store.listBridges('100')).toEqual([]);
-		expect(env.relay.prepare).not.toHaveBeenCalled();
 		const after = await (await env.app.request('/guilds/100', {headers: {Cookie: cookie}})).text();
 		expect(after).toContain('The Fluxer bot needs Send Messages in #announcements.');
 	});
@@ -215,22 +204,6 @@ describe('web console', () => {
 		expect(env.autoBridge.syncLink).toHaveBeenCalledOnce();
 	});
 
-	it('drops a bridge when its webhooks cannot be created', async () => {
-		const link = env.store.createLink({fluxerGuildId: '100', discordGuildId: '900', discordGuildName: 'D', createdBy: MANAGER});
-		env.relay.prepare.mockRejectedValueOnce(new Error('needs Manage Webhooks'));
-		const cookie = await signIn(env, MANAGER);
-		await post(env, cookie, '/guilds/100/bridges', {
-			_csrf: CSRF,
-			link_id: String(link.id),
-			fluxer_channel_id: '1001',
-			discord_channel_id: '9001',
-			direction: 'both',
-		});
-		expect(env.store.listBridges('100')).toEqual([]);
-		const page = await (await env.app.request('/guilds/100', {headers: {Cookie: cookie}})).text();
-		expect(page).toContain('needs Manage Webhooks');
-	});
-
 	it('does not touch bridges of a community the person does not manage', async () => {
 		const link = env.store.createLink({fluxerGuildId: '200', discordGuildId: '900', discordGuildName: 'D', createdBy: '1'});
 		const bridge = env.store.createBridge({
@@ -245,6 +218,5 @@ describe('web console', () => {
 		await post(env, cookie, `/guilds/100/bridges/${bridge.id}/delete`, {_csrf: CSRF});
 		await post(env, cookie, `/guilds/200/bridges/${bridge.id}/delete`, {_csrf: CSRF});
 		expect(env.store.getBridge(bridge.id)).toBeDefined();
-		expect(env.relay.teardown).not.toHaveBeenCalled();
 	});
 });

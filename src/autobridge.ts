@@ -3,7 +3,6 @@
 import type {Access} from './access.ts';
 import type {FluxerCache} from './fluxer/cache.ts';
 import {errorMessage, log} from './log.ts';
-import type {Relay} from './relay/relay.ts';
 import type {GuildLink, Store} from './store.ts';
 
 /** Channel names compared without case, surrounding space, or the separator style (spaces, dashes, underscores). */
@@ -39,14 +38,12 @@ export class AutoBridge {
 	private readonly store: Store;
 	private readonly cache: FluxerCache;
 	private readonly access: Access;
-	private readonly relay: Pick<Relay, 'prepare' | 'teardown'>;
 	private chain: Promise<unknown> = Promise.resolve();
 
-	constructor(deps: {store: Store; fluxerCache: FluxerCache; access: Access; relay: Pick<Relay, 'prepare' | 'teardown'>}) {
+	constructor(deps: {store: Store; fluxerCache: FluxerCache; access: Access}) {
 		this.store = deps.store;
 		this.cache = deps.fluxerCache;
 		this.access = deps.access;
-		this.relay = deps.relay;
 	}
 
 	/** Serializes syncs so two channel events can't create the same bridge twice. */
@@ -128,18 +125,6 @@ export class AutoBridge {
 				relayBots: false,
 				createdBy: link.createdBy,
 			});
-			try {
-				await this.relay.prepare(bridge);
-			} catch (error) {
-				await this.relay.teardown(bridge);
-				this.store.deleteBridge(bridge.id);
-				log.warn('Could not set up auto-bridge', {
-					fluxer_channel: fluxerChannel.id,
-					discord_channel: discordChannel.id,
-					error: errorMessage(error),
-				});
-				continue;
-			}
 			created += 1;
 			log.info('Auto-bridged same-name channels', {
 				bridge: bridge.id,

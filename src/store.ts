@@ -24,8 +24,6 @@ export interface Bridge {
 	readonly direction: Direction;
 	readonly enabled: boolean;
 	readonly relayBots: boolean;
-	readonly discordWebhookId: string | null;
-	readonly discordWebhookToken: string | null;
 	readonly lastError: string | null;
 	readonly lastErrorAt: number | null;
 	readonly relayedCount: number;
@@ -60,8 +58,6 @@ CREATE TABLE IF NOT EXISTS bridges (
 	direction TEXT NOT NULL CHECK (direction IN ('both', 'to_discord', 'to_fluxer')),
 	enabled INTEGER NOT NULL DEFAULT 1,
 	relay_bots INTEGER NOT NULL DEFAULT 0,
-	discord_webhook_id TEXT,
-	discord_webhook_token TEXT,
 	last_error TEXT,
 	last_error_at INTEGER,
 	relayed_count INTEGER NOT NULL DEFAULT 0,
@@ -117,8 +113,6 @@ function toBridge(row: Row): Bridge {
 		direction: row.direction as Direction,
 		enabled: Number(row.enabled) === 1,
 		relayBots: Number(row.relay_bots) === 1,
-		discordWebhookId: nullableString(row.discord_webhook_id),
-		discordWebhookToken: nullableString(row.discord_webhook_token),
 		lastError: nullableString(row.last_error),
 		lastErrorAt: row.last_error_at == null ? null : Number(row.last_error_at),
 		relayedCount: Number(row.relayed_count),
@@ -257,14 +251,6 @@ export class Store {
 				(patch.relayBots ?? current.relayBots) ? 1 : 0,
 				id,
 			);
-		this.reloadBridgeIndex();
-	}
-
-	/** The Discord webhook that posts Fluxer messages; the Fluxer side posts as the bot itself. */
-	setDiscordWebhook(id: number, webhook: {id: string; token: string} | null): void {
-		this.db
-			.prepare('UPDATE bridges SET discord_webhook_id = ?, discord_webhook_token = ? WHERE id = ?')
-			.run(webhook?.id ?? null, webhook?.token ?? null, id);
 		this.reloadBridgeIndex();
 	}
 

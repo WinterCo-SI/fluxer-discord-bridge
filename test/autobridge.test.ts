@@ -4,7 +4,7 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {beforeEach, describe, expect, it, type Mock, vi} from 'vitest';
+import {beforeEach, describe, expect, it, vi} from 'vitest';
 import type {Access} from '../src/access.ts';
 import {AutoBridge, normalizeChannelName} from '../src/autobridge.ts';
 import {channelPermissions, FluxerCache, Permission} from '../src/fluxer/cache.ts';
@@ -22,7 +22,6 @@ interface Channel {
 interface TestEnv {
 	readonly store: Store;
 	readonly autoBridge: AutoBridge;
-	readonly relay: {prepare: Mock<() => Promise<undefined>>; teardown: Mock<() => Promise<undefined>>};
 	readonly link: GuildLink;
 }
 
@@ -40,13 +39,9 @@ function setup(fluxerChannels: Array<Channel>, discordChannels: Array<Channel>):
 		fluxerChannels: vi.fn(async () => fluxerChannels),
 		discordChannels: vi.fn(() => discordChannels),
 	} as unknown as Access;
-	const relay = {
-		prepare: vi.fn(async () => undefined),
-		teardown: vi.fn(async () => undefined),
-	};
-	const autoBridge = new AutoBridge({store, fluxerCache: cache, access, relay});
+	const autoBridge = new AutoBridge({store, fluxerCache: cache, access});
 	const link = store.createLink({fluxerGuildId: '100', discordGuildId: '900', discordGuildName: 'D', createdBy: '7'});
-	return {store, autoBridge, relay, link};
+	return {store, autoBridge, link};
 }
 
 const channel = (id: string, name: string, missing: Array<string> = []): Channel => ({id, name, category: null, missing});
@@ -164,7 +159,6 @@ describe('AutoBridge', () => {
 			['1002', '9002'],
 		]);
 		expect(bridges[0]).toMatchObject({direction: 'both', relayBots: false, createdBy: '7'});
-		expect(env.relay.prepare).toHaveBeenCalledTimes(2);
 		expect(await env.autoBridge.syncLink(link)).toBe(0);
 		expect(env.store.listBridges('100')).toHaveLength(2);
 	});
@@ -189,7 +183,7 @@ describe('AutoBridge', () => {
 	it('skips channels where either bot lacks permissions', async () => {
 		env = setup(
 			[channel('1001', 'general', ['Send Messages']), channel('1002', 'news')],
-			[channel('9001', 'general'), channel('9002', 'news', ['Manage Webhooks'])],
+			[channel('9001', 'general'), channel('9002', 'news', ['Send Messages'])],
 		);
 		env.store.setLinkAutoBridge(env.link.id, true);
 		const link = env.store.getLink(env.link.id);
@@ -212,16 +206,6 @@ describe('AutoBridge', () => {
 		if (!link) throw new Error('link missing');
 		expect(await env.autoBridge.syncLink(link)).toBe(1);
 		expect(env.store.listBridges('100').map((bridge) => bridge.fluxerChannelId)).toEqual(['1001', '1002']);
-	});
-
-	it('drops an auto-bridge whose webhook cannot be created', async () => {
-		env.relay.prepare.mockRejectedValueOnce(new Error('needs Manage Webhooks'));
-		env.store.setLinkAutoBridge(env.link.id, true);
-		const link = env.store.getLink(env.link.id);
-		if (!link) throw new Error('link missing');
-		expect(await env.autoBridge.syncLink(link)).toBe(1);
-		expect(env.store.listBridges('100').map((bridge) => bridge.fluxerChannelId)).toEqual(['1002']);
-		expect(env.relay.teardown).toHaveBeenCalledOnce();
 	});
 
 	it('syncs links when a Fluxer channel event arrives', async () => {

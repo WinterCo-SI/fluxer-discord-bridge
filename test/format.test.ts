@@ -5,9 +5,7 @@ import {guildPermissions, Permission} from '../src/fluxer/cache.ts';
 import type {FluxerGuild} from '../src/fluxer/schemas.ts';
 import {
 	convertMarkup,
-	discordWebhookName,
-	fluxerAuthorPrefix,
-	parseFluxerAuthorPrefix,
+	authorPrefix,
 	replyQuote,
 	splitContent,
 } from '../src/relay/format.ts';
@@ -49,34 +47,19 @@ describe('splitContent', () => {
 	});
 });
 
-describe('discordWebhookName', () => {
-	it('strips what Discord rejects in webhook names', () => {
-		expect(discordWebhookName('Discord Fan @#: ```x')).toBe('Fan x');
-		expect(discordWebhookName('clyde')).toBe('Fluxer user');
-		expect(discordWebhookName('everyone')).toBe('Fluxer user');
-		expect(discordWebhookName('n'.repeat(100))).toHaveLength(80);
-	});
-});
-
 describe('replyQuote', () => {
-	it('shortens long replies and links the copy', () => {
-		const quote = replyQuote('Ada', `${'word '.repeat(40)}`, 'https://example.org/m/1', 'subtext');
-		expect(quote.startsWith('-# ↪ **Ada**: word')).toBe(true);
+	it('shortens long replies', () => {
+		const quote = replyQuote('Ada', `${'word '.repeat(40)}`);
+		expect(quote.startsWith('> ↪ **Ada**: word')).toBe(true);
 		expect(quote).toContain('…');
-		expect(quote.endsWith('[↗](https://example.org/m/1)\n')).toBe(true);
-		expect(replyQuote('Ada', '', undefined, 'quote')).toBe('> ↪ **Ada**: (attachment)\n');
+		expect(replyQuote('Ada', '')).toBe('> ↪ **Ada**: (attachment)\n');
 	});
 });
 
-describe('parseFluxerAuthorPrefix', () => {
-	it('recovers the Discord sender from a relayed copy, markdown in the name included', () => {
-		const name = 'A*da_[x]';
-		expect(parseFluxerAuthorPrefix(`${fluxerAuthorPrefix(name)}hello **there**`)).toEqual({
-			name,
-			text: 'hello **there**',
-		});
-		expect(parseFluxerAuthorPrefix('> ↪ **Bob**: hi\n**Ada**: yes')).toEqual({name: 'Ada', text: 'yes'});
-		expect(parseFluxerAuthorPrefix('plain message')).toBeNull();
+describe('authorPrefix', () => {
+	it('escapes markdown and mention syntax in the name and falls back for an empty one', () => {
+		expect(authorPrefix('A*da_[x] <@1>', 'Someone')).toBe('**A\\*da\\_\\[x\\] \\<@1\\>**: ');
+		expect(authorPrefix('  ', 'Someone')).toBe('**Someone**: ');
 	});
 });
 

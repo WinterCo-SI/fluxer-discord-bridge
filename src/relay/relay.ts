@@ -7,7 +7,7 @@ import {
 	MessageType,
 	type PartialMessage,
 	RESTJSONErrorCodes,
-	WebhookClient,
+	type SendableChannels,
 } from 'discord.js';
 import type {FluxerCache} from '../fluxer/cache.ts';
 import {FluxerApiError, type FluxerRest, type OutgoingFile} from '../fluxer/rest.ts';
@@ -16,9 +16,7 @@ import {errorMessage, log} from '../log.ts';
 import type {Bridge, Store} from '../store.ts';
 import {
 	convertMarkup,
-	discordWebhookName,
-	fluxerAuthorPrefix,
-	parseFluxerAuthorPrefix,
+	authorPrefix,
 	replyQuote,
 	splitContent,
 } from './format.ts';
@@ -27,13 +25,12 @@ const DISCORD_CONTENT_LIMIT = 2000;
 // Bot messages follow the guild's message length limit, which is at least 2,000.
 const FLUXER_CONTENT_LIMIT = 2000;
 
-/** Where a Discord reply points on Fluxer (`target`, for a real reply) and the quote used when it can't point there. */
-interface DiscordReply {
+/** Where a reply points on the other side (`target`, for a real reply) and the quote used when it can't point there. */
+interface ReplyTarget {
 	readonly target?: string;
 	readonly quote: string;
 }
 
-const WEBHOOK_NAME = 'Bridge';
 const FLUXER_RELAYED_TYPES = new Set([0, 19]);
 const DISCORD_RELAYED_TYPES = new Set<MessageType>([MessageType.Default, MessageType.Reply]);
 
@@ -48,8 +45,6 @@ interface SourceAttachment {
 	readonly size: number;
 	readonly description?: string | null;
 }
-
-class WebhookGoneError extends Error {}
 
 /** Downloads attachments that fit the target's limit; the rest become links. */
 async function collectFiles(
@@ -84,7 +79,6 @@ function joinBody(...parts: Array<string | undefined>): string {
 
 export class Relay {
 	private readonly queues = new Map<string, Promise<void>>();
-	private readonly discordWebhooks = new Map<string, WebhookClient>();
 	private readonly store: Store;
 	private readonly fluxer: FluxerRest;
 	private readonly fluxerCache: FluxerCache;
@@ -119,74 +113,11 @@ export class Relay {
 		while (this.queues.size > 0) await Promise.all(this.queues.values());
 	}
 
-	// ----- Discord webhook --------------------------------------------------
-	// Discord bots can't set a name per message, so Fluxer messages go out
-	// through a webhook there. On Fluxer the bot posts itself and puts the
-	// sender's name at the start of the message.
-
-	/** Creates the Discord webhook when the bridge has none. Throws with a readable reason when the bot lacks permissions. */
-	async prepare(bridge: Bridge): Promise<void> {
-		if (bridge.discordWebhookId) return;
+	/** The Discord channel the bridge posts into. */
+	private async discordChannel(bridge: Bridge): Promise<SendableChannels> {
 		const channel = await this.discord.channels.fetch(bridge.discordChannelId);
-		if (!channel || !('createWebhook' in channel)) throw new Error('The Discord channel no longer exists.');
-		try {
-			const webhook = await channel.createWebhook({name: WEBHOOK_NAME, reason: 'Fluxer bridge'});
-			if (!webhook.token) throw new Error('Discord returned a webhook without a token.');
-			this.store.setDiscordWebhook(bridge.id, {id: webhook.id, token: webhook.token});
-		} catch (error) {
-			if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.MissingPermissions) {
-				throw new Error('The Discord bot needs the Manage Webhooks permission in the Discord channel.');
-			}
-			throw error;
-		}
-	}
-
-	/** Removes the bridge's Discord webhook; failures are logged, since the bridge is going away anyway. */
-	async teardown(bridge: Bridge): Promise<void> {
-		if (bridge.discordWebhookId && bridge.discordWebhookToken) {
-			await this.discordWebhook(bridge)
-				.delete('Fluxer bridge removed')
-				.catch((error: unknown) => {
-					log.warn('Could not delete Discord webhook', {bridge: bridge.id, error: errorMessage(error)});
-				});
-			this.discordWebhooks.delete(bridge.discordWebhookId);
-		}
-	}
-
-	private discordWebhook(bridge: Bridge): WebhookClient {
-		if (!bridge.discordWebhookId || !bridge.discordWebhookToken) throw new WebhookGoneError('Discord webhook missing');
-		let client = this.discordWebhooks.get(bridge.discordWebhookId);
-		if (!client) {
-			client = new WebhookClient({id: bridge.discordWebhookId, token: bridge.discordWebhookToken});
-			this.discordWebhooks.set(bridge.discordWebhookId, client);
-		}
-		return client;
-	}
-
-	/**
-	 * Sends through the bridge's Discord webhook. When someone deleted the
-	 * webhook, it is created again once and the send retried.
-	 */
-	private async withDiscordWebhook<T>(bridgeId: number, send: (webhook: WebhookClient) => Promise<T>): Promise<T> {
-		const bridge = this.store.getBridge(bridgeId);
-		if (!bridge) throw new Error('Bridge was removed');
-		try {
-			return await send(this.discordWebhook(bridge));
-		} catch (error) {
-			const gone =
-				error instanceof WebhookGoneError ||
-				(error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownWebhook);
-			if (!gone) throw error;
-			log.warn('Discord webhook is gone; creating it again', {bridge: bridgeId});
-			if (bridge.discordWebhookId) this.discordWebhooks.delete(bridge.discordWebhookId);
-			this.store.setDiscordWebhook(bridgeId, null);
-			const cleared = this.store.getBridge(bridgeId);
-			if (!cleared) throw error;
-			await this.prepare(cleared);
-			const fresh = this.store.getBridge(bridgeId);
-			if (!fresh) throw error;
-			return send(this.discordWebhook(fresh));
-		}
+		if (!channel?.isSendable()) throw new Error('The Discord channel no longer exists.');
+		return channel;
 	}
 
 	private async track(bridge: Bridge, task: () => Promise<void>): Promise<void> {
@@ -264,24 +195,19 @@ export class Relay {
 		return joinBody(content, stickers);
 	}
 
-	private fluxerReplyQuote(bridge: Bridge, message: FluxerMessage): string {
+	/** What a Fluxer reply points at on Discord: the Discord side of the replied-to message when the bridge knows it. */
+	private fluxerReply(message: FluxerMessage): ReplyTarget {
 		const referenced = message.referenced_message;
-		if (!referenced) return '';
-		const copy = this.store.pairsForFluxerMessage(referenced.id)[0];
-		const link = copy
-			? `https://discord.com/channels/${bridge.discordGuildId}/${bridge.discordChannelId}/${copy.discordMessageId}`
-			: undefined;
-		// A reply to the bot's copy of a Discord message names the Discord sender, not the bot.
-		const relayed =
-			copy?.origin === 'discord' && referenced.author.id === this.fluxerCache.botUserId
-				? parseFluxerAuthorPrefix(referenced.content)
-				: null;
-		const text = convertMarkup(relayed?.text ?? referenced.content, {
+		if (!referenced) return {quote: ''};
+		const text = convertMarkup(referenced.content, {
 			user: () => undefined,
 			role: () => undefined,
 			channel: () => undefined,
 		});
-		return replyQuote(relayed?.name ?? this.fluxerDisplayName(referenced), text, link, 'subtext');
+		return {
+			target: this.store.pairsForFluxerMessage(referenced.id)[0]?.discordMessageId,
+			quote: replyQuote(this.fluxerDisplayName(referenced), text),
+		};
 	}
 
 	private async fluxerCreate(bridge: Bridge, message: FluxerMessage): Promise<void> {
@@ -291,10 +217,10 @@ export class Relay {
 				: [],
 		);
 		const {files, links} = await collectFiles(attachments, this.limits.discordMaxUploadBytes);
-		const body = joinBody(this.fluxerReplyQuote(bridge, message) + this.fluxerText(bridge, message), ...links);
-		if (body === '' && files.length === 0) return;
-		const username = discordWebhookName(this.fluxerDisplayName(message));
-		const avatarURL = this.fluxer.avatarUrl(message.author, message.member, bridge.fluxerGuildId);
+		const text = joinBody(this.fluxerText(bridge, message), ...links);
+		if (text === '' && files.length === 0) return;
+		const reply = this.fluxerReply(message);
+		const prefix = authorPrefix(this.fluxerDisplayName(message), 'Fluxer user');
 		const discordFiles = await Promise.all(
 			files.map(async (file) => ({
 				attachment: Buffer.from(await file.data.arrayBuffer()),
@@ -302,39 +228,59 @@ export class Relay {
 				description: file.description,
 			})),
 		);
-		const parts = body === '' ? [''] : splitContent(body, DISCORD_CONTENT_LIMIT);
-		for (const [index, part] of parts.entries()) {
-			const isLast = index === parts.length - 1;
-			const sent = await this.withDiscordWebhook(bridge.id, (webhook) =>
-				webhook.send({
-					content: part || undefined,
-					username,
-					avatarURL,
-					files: isLast ? discordFiles : [],
-					allowedMentions: {parse: []},
-				}),
-			);
-			this.store.addPair(bridge.id, {fluxerMessageId: message.id, discordMessageId: sent.id, origin: 'fluxer'});
+		const channel = await this.discordChannel(bridge);
+		const post = async (replyTo: ReplyTarget) => {
+			const parts = this.copyParts(prefix, text, replyTo, DISCORD_CONTENT_LIMIT);
+			for (const [index, content] of parts.entries()) {
+				const sent = await channel.send({
+					content,
+					files: index === parts.length - 1 ? discordFiles : [],
+					allowedMentions: {parse: [], repliedUser: false},
+					...(index === 0 && replyTo.target
+						? {reply: {messageReference: replyTo.target, failIfNotExists: true}}
+						: {}),
+				});
+				this.store.addPair(bridge.id, {fluxerMessageId: message.id, discordMessageId: sent.id, origin: 'fluxer'});
+			}
+		};
+		try {
+			await post(reply);
+		} catch (error) {
+			// The replied-to message is gone on Discord, so the reply can't point at it: quote it instead.
+			const gone =
+				error instanceof DiscordAPIError &&
+				(error.code === RESTJSONErrorCodes.UnknownMessage || error.code === RESTJSONErrorCodes.InvalidFormBodyOrContentType);
+			if (!reply.target || !gone) throw error;
+			await post({quote: reply.quote});
 		}
 	}
 
 	private async fluxerUpdate(bridge: Bridge, message: FluxerMessage): Promise<void> {
 		const copies = this.store.pairsForFluxerMessage(message.id).filter((pair) => pair.origin === 'fluxer');
 		if (copies.length === 0) return;
-		const parts = splitContent(this.fluxerReplyQuote(bridge, message) + this.fluxerText(bridge, message), DISCORD_CONTENT_LIMIT);
+		const parts = this.copyParts(
+			authorPrefix(this.fluxerDisplayName(message), 'Fluxer user'),
+			this.fluxerText(bridge, message),
+			this.fluxerReply(message),
+			DISCORD_CONTENT_LIMIT,
+		);
+		const channel = await this.discordChannel(bridge);
 		for (const [index, copy] of copies.entries()) {
 			const content = parts[index] ?? '\u200b';
-			await this.withDiscordWebhook(bridge.id, (webhook) =>
-				webhook.editMessage(copy.discordMessageId, {content, allowedMentions: {parse: []}}),
-			).catch((error: unknown) => log.warn('Could not edit Discord copy', {error: errorMessage(error)}));
+			await channel.messages
+				.edit(copy.discordMessageId, {content, allowedMentions: {parse: []}})
+				.catch((error: unknown) => log.warn('Could not edit Discord copy', {error: errorMessage(error)}));
 		}
 	}
 
 	private async fluxerDelete(bridge: Bridge, messageIds: ReadonlyArray<string>): Promise<void> {
 		for (const id of messageIds) {
 			const copies = this.store.pairsForFluxerMessage(id).filter((pair) => pair.origin === 'fluxer');
+			const channel = copies.length > 0 ? await this.discordChannel(bridge) : undefined;
 			for (const copy of copies) {
-				await this.withDiscordWebhook(bridge.id, (webhook) => webhook.deleteMessage(copy.discordMessageId)).catch((error: unknown) => log.warn('Could not delete Discord copy', {error: errorMessage(error)}));
+				await channel?.messages
+					.delete(copy.discordMessageId)
+					.catch((error: unknown) => log.warn('Could not delete Discord copy', {error: errorMessage(error)}));
 			}
 			if (copies.length > 0) this.store.deletePairs('fluxer', id);
 		}
@@ -371,7 +317,6 @@ export class Relay {
 
 	private shouldRelayDiscord(bridge: Bridge, message: Message): boolean {
 		if (!bridge.enabled || bridge.direction === 'to_discord') return false;
-		if (message.webhookId && message.webhookId === bridge.discordWebhookId) return false;
 		if (message.author.id === this.discord.user?.id) return false;
 		if ((message.author.bot || message.webhookId) && !bridge.relayBots) return false;
 		return !message.system && DISCORD_RELAYED_TYPES.has(message.type);
@@ -403,14 +348,14 @@ export class Relay {
 	 * What a Discord reply points at on Fluxer: the Fluxer side of the replied-to message when the bridge knows it
 	 * (a native reply), and a quote for when it doesn't or the target is gone.
 	 */
-	private async discordReply(message: Message): Promise<DiscordReply> {
+	private async discordReply(message: Message): Promise<ReplyTarget> {
 		if (message.type !== MessageType.Reply || !message.reference?.messageId) return {quote: ''};
 		const referenced = await message.fetchReference().catch(() => undefined);
 		if (!referenced) return {quote: ''};
 		const copy = this.store.pairsForDiscordMessage(referenced.id)[0];
 		return {
 			target: copy?.fluxerMessageId,
-			quote: replyQuote(this.discordDisplayName(referenced), referenced.cleanContent, undefined, 'quote'),
+			quote: replyQuote(this.discordDisplayName(referenced), referenced.cleanContent),
 		};
 	}
 
@@ -425,7 +370,7 @@ export class Relay {
 		const text = joinBody(this.discordText(message), ...links);
 		if (text === '' && files.length === 0) return;
 		const reply = await this.discordReply(message);
-		const prefix = fluxerAuthorPrefix(this.discordDisplayName(message));
+		const prefix = authorPrefix(this.discordDisplayName(message), 'Discord user');
 		try {
 			await this.postToFluxer(bridge, message.id, prefix, text, files, reply);
 		} catch (error) {
@@ -438,12 +383,12 @@ export class Relay {
 	}
 
 	/**
-	 * Fluxer contents of a Discord message: the sender's name on every part, and on the first part either nothing
+	 * Contents of a copy: the sender's name on every part, and on the first part either nothing
 	 * (it is a real reply) or the reply quote ahead of the name.
 	 */
-	private fluxerParts(prefix: string, text: string, reply: DiscordReply): Array<string> {
+	private copyParts(prefix: string, text: string, reply: ReplyTarget, limit: number): Array<string> {
 		const lead = reply.target ? '' : reply.quote;
-		const parts = text === '' ? [''] : splitContent(text, FLUXER_CONTENT_LIMIT - prefix.length - lead.length);
+		const parts = text === '' ? [''] : splitContent(text, limit - prefix.length - lead.length);
 		return parts.map((part, index) => `${index === 0 ? lead : ''}${prefix}${part}`);
 	}
 
@@ -454,9 +399,9 @@ export class Relay {
 		prefix: string,
 		text: string,
 		files: ReadonlyArray<OutgoingFile>,
-		reply: DiscordReply,
+		reply: ReplyTarget,
 	): Promise<void> {
-		const parts = this.fluxerParts(prefix, text, reply);
+		const parts = this.copyParts(prefix, text, reply, FLUXER_CONTENT_LIMIT);
 		for (const [index, content] of parts.entries()) {
 			const isLast = index === parts.length - 1;
 			const sent = await this.fluxer
@@ -485,8 +430,8 @@ export class Relay {
 		const copies = this.store.pairsForDiscordMessage(message.id).filter((pair) => pair.origin === 'discord');
 		if (copies.length === 0) return;
 		const reply = await this.discordReply(message);
-		const prefix = fluxerAuthorPrefix(this.discordDisplayName(message));
-		const parts = this.fluxerParts(prefix, this.discordText(message), reply);
+		const prefix = authorPrefix(this.discordDisplayName(message), 'Discord user');
+		const parts = this.copyParts(prefix, this.discordText(message), reply, FLUXER_CONTENT_LIMIT);
 		for (const [index, copy] of copies.entries()) {
 			const content = parts[index] ?? '\u200b';
 			await this.fluxer

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type {Client, Message} from 'discord.js';
-import {MessageType} from 'discord.js';
+import {DiscordAPIError, MessageType, RESTJSONErrorCodes} from 'discord.js';
 import {describe, expect, it, vi} from 'vitest';
 import {FluxerCache} from '../src/fluxer/cache.ts';
 import {FluxerApiError, type FluxerRest} from '../src/fluxer/rest.ts';
@@ -21,7 +21,6 @@ function setup() {
 		relayBots: false,
 		createdBy: '1',
 	});
-	store.setDiscordWebhook(bridge.id, {id: '7000', token: 'hook-token'});
 	const cache = new FluxerCache();
 	cache.handle('READY', {user: {id: FLUXER_BOT, username: 'bridge', bot: true}});
 	const sendMessage = vi.fn(async () => ({
@@ -40,7 +39,14 @@ function setup() {
 		sendMessage,
 		endpoints: {api: '', gateway: '', media: 'https://media.test', webapp: 'https://fluxer.test'},
 	} as unknown as FluxerRest;
-	const discord = {user: {id: '800'}, channels: {cache: new Map()}} as unknown as Client;
+	const discordSend = vi.fn(async (_options: unknown) => ({id: '6001'}));
+	const discordEdit = vi.fn(async (_id: string, _options: unknown) => undefined);
+	const discordDelete = vi.fn(async (_id: string) => undefined);
+	const discordChannel = {isSendable: () => true, send: discordSend, messages: {edit: discordEdit, delete: discordDelete}};
+	const discord = {
+		user: {id: '800'},
+		channels: {cache: new Map(), fetch: async () => discordChannel},
+	} as unknown as Client;
 	const relay = new Relay({
 		store,
 		fluxer,
@@ -48,7 +54,18 @@ function setup() {
 		discord,
 		limits: {discordMaxUploadBytes: 1024, fluxerMaxUploadBytes: 1024},
 	});
-	return {store, relay, sendMessage};
+	return {store, relay, sendMessage, discordSend, discordEdit, discordDelete};
+}
+
+function fluxerMessage(fields: Record<string, unknown>) {
+	return {
+		id: '70',
+		channel_id: '1001',
+		author: {id: '31', username: 'ada', global_name: 'Ada', bot: false},
+		type: 0,
+		content: 'hello',
+		...fields,
+	};
 }
 
 // Test seam: the fields of a discord.js message the relay reads.
@@ -139,7 +156,7 @@ describe('relay', () => {
 
 	it('does not echo its own copies back', async () => {
 		const {relay, sendMessage} = setup();
-		relay.onDiscordCreate(discordMessage({webhookId: '7000', author: {id: '7000', bot: true}}));
+		relay.onDiscordCreate(discordMessage({author: {id: '800', bot: true}}));
 		relay.onFluxerDispatch('MESSAGE_CREATE', {
 			id: '43',
 			channel_id: '1001',
@@ -149,6 +166,56 @@ describe('relay', () => {
 		});
 		await relay.drain();
 		expect(sendMessage).not.toHaveBeenCalled();
+	});
+
+	it('posts Fluxer messages into Discord as the bot with the sender name in the text', async () => {
+		const {store, relay, discordSend} = setup();
+		relay.onFluxerDispatch('MESSAGE_CREATE', fluxerMessage({}));
+		await relay.drain();
+		expect(discordSend).toHaveBeenCalledWith({
+			content: '**Ada**: hello',
+			files: [],
+			allowedMentions: {parse: [], repliedUser: false},
+		});
+		expect(store.pairsForFluxerMessage('70')).toEqual([
+			{fluxerMessageId: '70', discordMessageId: '6001', origin: 'fluxer'},
+		]);
+	});
+
+	function fluxerReply(store: Store) {
+		const [bridge] = store.listBridges('100');
+		store.addPair(bridge!.id, {fluxerMessageId: '60', discordMessageId: '4100', origin: 'discord'});
+		return fluxerMessage({
+			id: '71',
+			type: 19,
+			content: 'agreed',
+			referenced_message: fluxerMessage({id: '60', content: 'original'}),
+		});
+	}
+
+	it('turns a Fluxer reply into a real reply to the Discord side of the replied-to message', async () => {
+		const {store, relay, discordSend} = setup();
+		relay.onFluxerDispatch('MESSAGE_CREATE', fluxerReply(store));
+		await relay.drain();
+		expect(discordSend).toHaveBeenCalledWith({
+			content: '**Ada**: agreed',
+			files: [],
+			allowedMentions: {parse: [], repliedUser: false},
+			reply: {messageReference: '4100', failIfNotExists: true},
+		});
+	});
+
+	it('quotes the replied-to message when it is gone on Discord', async () => {
+		const {store, relay, discordSend} = setup();
+		const gone = Object.assign(Object.create(DiscordAPIError.prototype), {code: RESTJSONErrorCodes.UnknownMessage});
+		discordSend.mockRejectedValueOnce(gone);
+		relay.onFluxerDispatch('MESSAGE_CREATE', fluxerReply(store));
+		await relay.drain();
+		expect(discordSend).toHaveBeenLastCalledWith({
+			content: '> ↪ **Ada**: original\n**Ada**: agreed',
+			files: [],
+			allowedMentions: {parse: [], repliedUser: false},
+		});
 	});
 
 	it('honours a one-way bridge', async () => {
