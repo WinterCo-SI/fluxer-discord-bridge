@@ -4,7 +4,7 @@ import type {Client, Message} from 'discord.js';
 import {DiscordAPIError, MessageType, RESTJSONErrorCodes} from 'discord.js';
 import {describe, expect, it, vi} from 'vitest';
 import {FluxerCache} from '../src/fluxer/cache.ts';
-import {FluxerApiError, type FluxerRest} from '../src/fluxer/rest.ts';
+import {FluxerApiError, FluxerRest} from '../src/fluxer/rest.ts';
 import {Relay} from '../src/relay/relay.ts';
 import {Store} from '../src/store.ts';
 
@@ -34,11 +34,14 @@ function setup() {
 		attachments: [],
 		stickers: [],
 	}));
-	// Test seam: only the Fluxer calls the relay makes.
-	const fluxer = {
-		sendMessage,
-		endpoints: {api: '', gateway: '', media: 'https://media.test', webapp: 'https://fluxer.test'},
-	} as unknown as FluxerRest;
+	// Test seam: the real client with sending replaced.
+	const fluxer = Object.assign(
+		new FluxerRest(
+			{api: 'https://api.fluxer.test', gateway: '', media: 'https://media.test', webapp: 'https://fluxer.test'},
+			'bot-token',
+		),
+		{sendMessage},
+	);
 	const discordSend = vi.fn(async (_options: unknown) => ({id: '6001'}));
 	const discordEdit = vi.fn(async (_id: string, _options: unknown) => undefined);
 	const discordDelete = vi.fn(async (_id: string) => undefined);
@@ -243,11 +246,37 @@ describe('relay', () => {
 		} finally {
 			vi.unstubAllGlobals();
 		}
-		expect(download).toHaveBeenCalledWith('https://media.tenor.com/abcAAAAC/cat-dance.gif');
+		expect(download.mock.calls.map(([url]) => url)).toEqual(['https://media.tenor.com/abcAAAAC/cat-dance.gif']);
 		expect(sendMessage).toHaveBeenCalledWith(
 			'1001',
 			{content: '**Ada**: ', allowed_mentions: {parse: [], replied_user: false}},
 			[expect.objectContaining({name: 'cat-dance.gif'})],
+		);
+	});
+
+	it('downloads Fluxer attachments with the bot token and uploads them to Discord', async () => {
+		const {relay, discordSend} = setup();
+		const download = vi.fn(
+			async (_url: string, _init?: RequestInit) => new Response(new Blob([new Uint8Array(4)], {type: 'image/png'})),
+		);
+		vi.stubGlobal('fetch', download);
+		try {
+			relay.onFluxerDispatch(
+				'MESSAGE_CREATE',
+				fluxerMessage({
+					content: '',
+					attachments: [
+						{id: '1', filename: 'cat.png', size: 4, url: 'https://api.fluxer.test/channels/1001/attachments/1/cat.png'},
+					],
+				}),
+			);
+			await relay.drain();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+		expect(download.mock.calls[0]?.[1]).toEqual({headers: {Authorization: 'Bot bot-token'}});
+		expect(discordSend).toHaveBeenCalledWith(
+			expect.objectContaining({files: [expect.objectContaining({name: 'cat.png'})]}),
 		);
 	});
 

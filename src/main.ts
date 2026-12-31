@@ -69,6 +69,8 @@ discord.on(Events.ChannelUpdate, (_previous, channel) => {
 });
 discord.once(Events.ClientReady, (client) => {
 	log.info('Discord ready', {user: client.user.tag});
+	// Fluxer messages are relayed into Discord channels, so the Fluxer side starts once Discord can take them.
+	gateway.connect();
 	autoBridge.syncAll().catch((error: unknown) => log.warn('Auto-bridge sync failed', {event: 'CLIENT_READY', error: errorMessage(error)}));
 });
 discord.on(Events.Error, (error) => log.warn('Discord client error', {error: error.message}));
@@ -89,7 +91,6 @@ const app = createWebApp({
 			: undefined,
 });
 
-gateway.connect();
 await discord.login(config.discord.botToken);
 const server = serve({fetch: app.fetch, port: config.port}, (info) => log.info('Web console listening', {port: info.port}));
 

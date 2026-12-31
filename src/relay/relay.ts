@@ -51,6 +51,7 @@ interface SourceAttachment {
 	readonly url: string;
 	readonly size: number;
 	readonly description?: string | null;
+	readonly headers?: Record<string, string>;
 }
 
 /** Downloads attachments that fit the target's limit; the rest become links. */
@@ -67,7 +68,7 @@ async function collectFiles(
 			continue;
 		}
 		try {
-			const response = await fetch(attachment.url);
+			const response = await fetch(attachment.url, {headers: attachment.headers});
 			if (!response.ok) throw new Error(`status ${response.status}`);
 			const data = await response.blob();
 			// Media found through an embed has no known size until it is downloaded.
@@ -243,7 +244,15 @@ export class Relay {
 	private async fluxerCreate(bridge: Bridge, message: FluxerMessage): Promise<void> {
 		const attachments: Array<SourceAttachment> = message.attachments.flatMap((attachment) =>
 			attachment.url
-				? [{name: attachment.filename, url: attachment.url, size: attachment.size, description: attachment.description}]
+				? [
+						{
+							name: attachment.filename,
+							url: attachment.url,
+							size: attachment.size,
+							description: attachment.description,
+							headers: this.fluxer.downloadHeaders(attachment.url),
+						},
+					]
 				: [],
 		);
 		const gif = await this.loneGif(message.content, message.embeds, async () =>

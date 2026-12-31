@@ -73,6 +73,13 @@ export class FluxerRest {
 		this.botToken = botToken;
 	}
 
+	/** Headers for downloading a file: attachments the Fluxer API serves need the bot's authorization. */
+	downloadHeaders(url: string): Record<string, string> {
+		return URL.canParse(url) && new URL(url).origin === new URL(this.endpoints.api).origin
+			? {Authorization: `Bot ${this.botToken}`}
+			: {};
+	}
+
 	/** Sends a request and returns the parsed JSON body, or undefined for 204. */
 	async request(method: string, path: string, options: RequestOptions = {}): Promise<unknown> {
 		const url = new URL(`${this.endpoints.api}/v1${path}`);
