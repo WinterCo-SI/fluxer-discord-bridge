@@ -6,6 +6,7 @@ import type {FluxerGuild} from '../src/fluxer/schemas.ts';
 import {
 	convertMarkup,
 	authorPrefix,
+	gifMediaUrl,
 	replyQuote,
 	splitContent,
 } from '../src/relay/format.ts';
@@ -53,6 +54,32 @@ describe('replyQuote', () => {
 		expect(quote.startsWith('> ↪ **Ada**: word')).toBe(true);
 		expect(quote).toContain('…');
 		expect(replyQuote('Ada', '')).toBe('> ↪ **Ada**: (attachment)\n');
+	});
+});
+
+describe('gifMediaUrl', () => {
+	const tenor = {
+		type: 'gifv',
+		thumbnail: {url: 'https://media.tenor.com/abcAAAAe/cat.png'},
+		video: {url: 'https://media.tenor.com/abcAAAPo/cat.mp4'},
+	};
+
+	it('prefers a GIF file, turning a Tenor MP4 into its GIF', () => {
+		expect(gifMediaUrl('https://tenor.com/view/cat-gif-1', [tenor])).toBe('https://media.tenor.com/abcAAAAC/cat.gif');
+		expect(
+			gifMediaUrl(' https://klipy.com/gifs/cat ', [
+				{type: 'gifv', image: {url: 'https://static.klipy.com/x/cat.gif'}, video: {url: 'https://static.klipy.com/x/cat.mp4'}},
+			]),
+		).toBe('https://static.klipy.com/x/cat.gif');
+		expect(gifMediaUrl('https://example.org/v', [{type: 'gifv', video: {url: 'https://example.org/v.mp4'}}])).toBe(
+			'https://example.org/v.mp4',
+		);
+	});
+
+	it('leaves links with text around them, suppressed links and non-GIF embeds alone', () => {
+		expect(gifMediaUrl('look https://tenor.com/view/cat-gif-1', [tenor])).toBeNull();
+		expect(gifMediaUrl('<https://tenor.com/view/cat-gif-1>', [tenor])).toBeNull();
+		expect(gifMediaUrl('https://example.org', [{type: 'article', image: {url: 'https://example.org/a.gif'}}])).toBeNull();
 	});
 });
 

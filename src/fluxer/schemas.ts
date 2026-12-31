@@ -92,6 +92,15 @@ export const AttachmentSchema = z.object({
 });
 export type FluxerAttachment = z.infer<typeof AttachmentSchema>;
 
+const EmbedMediaSchema = z.object({url: z.string().nullish()}).nullish();
+const EmbedSchema = z.object({
+	type: z.string().nullish(),
+	url: z.string().nullish(),
+	image: EmbedMediaSchema,
+	video: EmbedMediaSchema,
+	thumbnail: EmbedMediaSchema,
+});
+
 const MessageBaseSchema = z.object({
 	id: z.string(),
 	channel_id: z.string(),
@@ -106,6 +115,7 @@ const MessageBaseSchema = z.object({
 	users: z.array(UserSchema).default([]),
 	attachments: z.array(AttachmentSchema).default([]),
 	stickers: z.array(z.object({id: z.string(), name: z.string()})).default([]),
+	embeds: z.array(EmbedSchema).default([]),
 });
 
 export const MessageSchema = MessageBaseSchema.extend({

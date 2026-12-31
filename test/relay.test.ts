@@ -83,6 +83,7 @@ function discordMessage(fields: Record<string, unknown>): Message {
 		mentions: {members: null, users: new Map([['2', {displayName: 'Bob'}]])},
 		stickers: new Map(),
 		attachments: new Map(),
+		embeds: [],
 		reference: null,
 		...fields,
 	} as unknown as Message;
@@ -216,6 +217,38 @@ describe('relay', () => {
 			files: [],
 			allowedMentions: {parse: [], repliedUser: false},
 		});
+	});
+
+	it('sends a lone Tenor GIF link to Fluxer as the GIF file', async () => {
+		const {relay, sendMessage} = setup();
+		const download = vi.fn(async (_url: string) => new Response(new Blob([new Uint8Array(3)], {type: 'image/gif'})));
+		vi.stubGlobal('fetch', download);
+		try {
+			relay.onDiscordCreate(
+				discordMessage({
+					content: 'https://tenor.com/view/cat-dance-gif-123',
+					embeds: [
+						{
+							data: {
+								type: 'gifv',
+								url: 'https://tenor.com/view/cat-dance-gif-123',
+								thumbnail: {url: 'https://media.tenor.com/abcAAAAe/cat-dance.png'},
+								video: {url: 'https://media.tenor.com/abcAAAPo/cat-dance.mp4'},
+							},
+						},
+					],
+				}),
+			);
+			await relay.drain();
+		} finally {
+			vi.unstubAllGlobals();
+		}
+		expect(download).toHaveBeenCalledWith('https://media.tenor.com/abcAAAAC/cat-dance.gif');
+		expect(sendMessage).toHaveBeenCalledWith(
+			'1001',
+			{content: '**Ada**: ', allowed_mentions: {parse: [], replied_user: false}},
+			[expect.objectContaining({name: 'cat-dance.gif'})],
+		);
 	});
 
 	it('honours a one-way bridge', async () => {

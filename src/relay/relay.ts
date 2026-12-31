@@ -9,6 +9,7 @@ import {
 	RESTJSONErrorCodes,
 	type SendableChannels,
 } from 'discord.js';
+import {setTimeout as sleep} from 'node:timers/promises';
 import type {FluxerCache} from '../fluxer/cache.ts';
 import {FluxerApiError, type FluxerRest, type OutgoingFile} from '../fluxer/rest.ts';
 import {type FluxerMessage, MessageDeleteBulkSchema, MessageDeleteSchema, MessageSchema} from '../fluxer/schemas.ts';
@@ -17,13 +18,19 @@ import type {Bridge, Store} from '../store.ts';
 import {
 	convertMarkup,
 	authorPrefix,
+	fileNameFromUrl,
+	gifMediaUrl,
+	isLoneLink,
 	replyQuote,
+	type SourceEmbed,
 	splitContent,
 } from './format.ts';
 
 const DISCORD_CONTENT_LIMIT = 2000;
 // Bot messages follow the guild's message length limit, which is at least 2,000.
 const FLUXER_CONTENT_LIMIT = 2000;
+// A link is often unfurled a moment after the message arrives, so a lone link with no embed yet is looked at again.
+const UNFURL_WAIT_MS = 2000;
 
 /** Where a reply points on the other side (`target`, for a real reply) and the quote used when it can't point there. */
 interface ReplyTarget {
@@ -63,6 +70,11 @@ async function collectFiles(
 			const response = await fetch(attachment.url);
 			if (!response.ok) throw new Error(`status ${response.status}`);
 			const data = await response.blob();
+			// Media found through an embed has no known size until it is downloaded.
+			if (total + data.size > limit) {
+				links.push(attachment.url);
+				continue;
+			}
 			total += data.size;
 			files.push({name: attachment.name, data, description: attachment.description ?? undefined});
 		} catch (error) {
@@ -210,14 +222,36 @@ export class Relay {
 		};
 	}
 
+	/**
+	 * The GIF a message that is only a GIF link shows, so the copy can carry the animation instead of a link the other
+	 * side may not unfurl. Waits briefly for the source to unfurl the link when it hasn't yet.
+	 */
+	private async loneGif(
+		content: string,
+		embeds: ReadonlyArray<SourceEmbed>,
+		refetch: () => Promise<ReadonlyArray<SourceEmbed>>,
+	): Promise<SourceAttachment | null> {
+		if (!isLoneLink(content)) return null;
+		let url = gifMediaUrl(content, embeds);
+		if (!url && embeds.length === 0) {
+			await sleep(UNFURL_WAIT_MS);
+			url = gifMediaUrl(content, await refetch().catch(() => []));
+		}
+		return url ? {name: fileNameFromUrl(url), url, size: 0} : null;
+	}
+
 	private async fluxerCreate(bridge: Bridge, message: FluxerMessage): Promise<void> {
-		const attachments = message.attachments.flatMap((attachment) =>
+		const attachments: Array<SourceAttachment> = message.attachments.flatMap((attachment) =>
 			attachment.url
 				? [{name: attachment.filename, url: attachment.url, size: attachment.size, description: attachment.description}]
 				: [],
 		);
+		const gif = await this.loneGif(message.content, message.embeds, async () =>
+			(await this.fluxer.getMessage(message.channel_id, message.id)).embeds,
+		);
+		if (gif) attachments.push(gif);
 		const {files, links} = await collectFiles(attachments, this.limits.discordMaxUploadBytes);
-		const text = joinBody(this.fluxerText(bridge, message), ...links);
+		const text = joinBody(gif ? '' : this.fluxerText(bridge, message), ...links);
 		if (text === '' && files.length === 0) return;
 		const reply = this.fluxerReply(message);
 		const prefix = authorPrefix(this.fluxerDisplayName(message), 'Fluxer user');
@@ -360,14 +394,20 @@ export class Relay {
 	}
 
 	private async discordCreate(bridge: Bridge, message: Message): Promise<void> {
-		const attachments = [...message.attachments.values()].map((attachment) => ({
+		const attachments: Array<SourceAttachment> = [...message.attachments.values()].map((attachment) => ({
 			name: attachment.name,
 			url: attachment.url,
 			size: attachment.size,
 			description: attachment.description,
 		}));
+		const gif = await this.loneGif(
+			message.content,
+			message.embeds.map((embed) => embed.data),
+			async () => (await message.fetch(true)).embeds.map((embed) => embed.data),
+		);
+		if (gif) attachments.push(gif);
 		const {files, links} = await collectFiles(attachments, this.limits.fluxerMaxUploadBytes);
-		const text = joinBody(this.discordText(message), ...links);
+		const text = joinBody(gif ? '' : this.discordText(message), ...links);
 		if (text === '' && files.length === 0) return;
 		const reply = await this.discordReply(message);
 		const prefix = authorPrefix(this.discordDisplayName(message), 'Discord user');

@@ -48,6 +48,47 @@ export function authorPrefix(name: string, fallback: string): string {
 	return `**${cleaned}**: `;
 }
 
+/** The parts of a Discord or Fluxer embed the bridge reads to find a GIF's media. */
+export interface SourceEmbed {
+	readonly type?: string | null;
+	readonly url?: string | null;
+	readonly image?: {readonly url?: string | null} | null;
+	readonly video?: {readonly url?: string | null} | null;
+	readonly thumbnail?: {readonly url?: string | null} | null;
+}
+
+const LONE_LINK = /^https?:\/\/\S+$/;
+const ANIMATED_FILE = /\.(gif|webp)$/i;
+// Tenor serves one GIF in several formats under the same id; AAAPo is the MP4 and AAAAC the GIF.
+const TENOR_MP4 = /^(https:\/\/media\.tenor\.com\/[^/]+)AAAPo(\/[^/]+)\.mp4$/;
+
+/**
+ * When a message is nothing but a link the source unfurled into a GIF, the URL of the animation itself, preferring a
+ * GIF file over a video. Null for anything else, including links in angle brackets, which ask for no embed.
+ */
+export function gifMediaUrl(content: string, embeds: ReadonlyArray<SourceEmbed>): string | null {
+	if (!isLoneLink(content)) return null;
+	const embed = embeds.find((candidate) => candidate.type === 'gifv');
+	if (!embed) return null;
+	const urls = [embed.image?.url, embed.thumbnail?.url, embed.video?.url].filter((url): url is string => !!url);
+	const animated = urls.find((url) => URL.canParse(url) && ANIMATED_FILE.test(new URL(url).pathname));
+	if (animated) return animated;
+	const video = embed.video?.url;
+	if (!video) return null;
+	const tenor = TENOR_MP4.exec(video.split('?')[0]!);
+	return tenor ? `${tenor[1]}AAAAC${tenor[2]}.gif` : video;
+}
+
+export function isLoneLink(content: string): boolean {
+	return LONE_LINK.test(content.trim());
+}
+
+/** A file name for media fetched from a URL. */
+export function fileNameFromUrl(url: string): string {
+	const base = URL.canParse(url) ? new URL(url).pathname.split('/').pop() : undefined;
+	return base && base.includes('.') ? decodeURIComponent(base) : 'animation.gif';
+}
+
 /** A one-line quote of the message being replied to, for when the copy can't be a real reply. */
 export function replyQuote(authorName: string, content: string): string {
 	const flat = content.replace(/\s+/g, ' ').trim();

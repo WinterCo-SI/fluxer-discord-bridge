@@ -140,6 +140,10 @@ export class FluxerRest {
 		return MessageSchema.parse(await this.request('POST', path, options));
 	}
 
+	async getMessage(channelId: string, messageId: string): Promise<FluxerMessage> {
+		return MessageSchema.parse(await this.request('GET', `/channels/${channelId}/messages/${messageId}`));
+	}
+
 	async editMessage(channelId: string, messageId: string, content: string): Promise<void> {
 		await this.request('PATCH', `/channels/${channelId}/messages/${messageId}`, {
 			body: {content, allowed_mentions: {parse: []}},
