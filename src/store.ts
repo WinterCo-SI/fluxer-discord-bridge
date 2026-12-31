@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import {DatabaseSync} from 'node:sqlite';
+import { DatabaseSync } from "node:sqlite";
 
-export type Direction = 'both' | 'to_discord' | 'to_fluxer';
+export type Direction = "both" | "to_discord" | "to_fluxer";
 
 export interface GuildLink {
 	readonly id: number;
@@ -31,7 +31,7 @@ export interface Bridge {
 	readonly createdAt: number;
 }
 
-export type Origin = 'fluxer' | 'discord';
+export type Origin = "fluxer" | "discord";
 
 export interface MessagePair {
 	readonly fluxerMessageId: string;
@@ -79,7 +79,27 @@ CREATE TABLE IF NOT EXISTS sessions (
 	data TEXT NOT NULL,
 	expires_at INTEGER NOT NULL
 );
+-- One custom emoji copied to the other platform, per source. The source column is the
+-- side it came from ('fluxer' or 'discord'); target_id is the copy there.
+CREATE TABLE IF NOT EXISTS emoji_mirrors (
+	source TEXT NOT NULL CHECK (source IN ('fluxer', 'discord')),
+	source_id TEXT NOT NULL,
+	target_id TEXT NOT NULL,
+	name TEXT NOT NULL,
+	animated INTEGER NOT NULL DEFAULT 0,
+	last_used INTEGER NOT NULL,
+	PRIMARY KEY (source, source_id)
+);
+CREATE INDEX IF NOT EXISTS emoji_mirrors_target ON emoji_mirrors (source, target_id);
+CREATE INDEX IF NOT EXISTS emoji_mirrors_used ON emoji_mirrors (source, last_used);
 `;
+
+export interface EmojiMirror {
+	readonly sourceId: string;
+	readonly targetId: string;
+	readonly name: string;
+	readonly animated: boolean;
+}
 
 const BRIDGE_SELECT = `
 SELECT b.*, l.fluxer_guild_id, l.discord_guild_id FROM bridges b JOIN guild_links l ON l.id = b.link_id`;
@@ -100,6 +120,15 @@ function toLink(row: Row): GuildLink {
 
 function nullableString(value: unknown): string | null {
 	return value == null ? null : String(value);
+}
+
+function toEmojiMirror(row: Row): EmojiMirror {
+	return {
+		sourceId: String(row.source_id),
+		targetId: String(row.target_id),
+		name: String(row.name),
+		animated: Number(row.animated) === 1,
+	};
 }
 
 function toBridge(row: Row): Bridge {
@@ -128,12 +157,18 @@ export class Store {
 
 	constructor(path: string) {
 		this.db = new DatabaseSync(path);
-		this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+		this.db.exec(
+			"PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+		);
 		this.db.exec(SCHEMA);
 		// Databases created before auto-bridging lack the column.
-		const linkColumns = this.db.prepare('PRAGMA table_info(guild_links)').all() as Array<{name: string}>;
-		if (!linkColumns.some((column) => column.name === 'auto_bridge')) {
-			this.db.exec('ALTER TABLE guild_links ADD COLUMN auto_bridge INTEGER NOT NULL DEFAULT 0');
+		const linkColumns = this.db
+			.prepare("PRAGMA table_info(guild_links)")
+			.all() as Array<{ name: string }>;
+		if (!linkColumns.some((column) => column.name === "auto_bridge")) {
+			this.db.exec(
+				"ALTER TABLE guild_links ADD COLUMN auto_bridge INTEGER NOT NULL DEFAULT 0",
+			);
 		}
 		this.reloadBridgeIndex();
 	}
@@ -145,9 +180,15 @@ export class Store {
 	// Every message on either side looks its channel up, so bridges are kept in
 	// memory and the index is rebuilt after each write.
 	private reloadBridgeIndex(): void {
-		const bridges = (this.db.prepare(BRIDGE_SELECT).all() as Array<Row>).map(toBridge);
-		this.bridgesByFluxerChannel = new Map(bridges.map((bridge) => [bridge.fluxerChannelId, bridge]));
-		this.bridgesByDiscordChannel = new Map(bridges.map((bridge) => [bridge.discordChannelId, bridge]));
+		const bridges = (this.db.prepare(BRIDGE_SELECT).all() as Array<Row>).map(
+			toBridge,
+		);
+		this.bridgesByFluxerChannel = new Map(
+			bridges.map((bridge) => [bridge.fluxerChannelId, bridge]),
+		);
+		this.bridgesByDiscordChannel = new Map(
+			bridges.map((bridge) => [bridge.discordChannelId, bridge]),
+		);
 	}
 
 	bridgeForFluxerChannel(channelId: string): Bridge | undefined {
@@ -158,59 +199,151 @@ export class Store {
 		return this.bridgesByDiscordChannel.get(channelId);
 	}
 
+	emojiMirror(
+		source: "fluxer" | "discord",
+		sourceId: string,
+	): EmojiMirror | undefined {
+		const row = this.db
+			.prepare("SELECT * FROM emoji_mirrors WHERE source = ? AND source_id = ?")
+			.get(source, sourceId) as Row | undefined;
+		return row ? toEmojiMirror(row) : undefined;
+	}
+
+	/** Finds the original of an emoji that was itself mirrored from the other side. */
+	emojiMirrorByTarget(
+		source: "fluxer" | "discord",
+		targetId: string,
+	): EmojiMirror | undefined {
+		const row = this.db
+			.prepare("SELECT * FROM emoji_mirrors WHERE source = ? AND target_id = ?")
+			.get(source, targetId) as Row | undefined;
+		return row ? toEmojiMirror(row) : undefined;
+	}
+
+	saveEmojiMirror(source: "fluxer" | "discord", mirror: EmojiMirror): void {
+		this.db
+			.prepare(
+				`INSERT INTO emoji_mirrors (source, source_id, target_id, name, animated, last_used)
+				 VALUES (?, ?, ?, ?, ?, ?)
+				 ON CONFLICT (source, source_id) DO UPDATE SET
+				 target_id = excluded.target_id, name = excluded.name,
+				 animated = excluded.animated, last_used = excluded.last_used`,
+			)
+			.run(
+				source,
+				mirror.sourceId,
+				mirror.targetId,
+				mirror.name,
+				mirror.animated ? 1 : 0,
+				Date.now(),
+			);
+	}
+
+	/** Least recently used mirrored emoji on one side, oldest first. */
+	oldestEmojiMirrors(
+		source: "fluxer" | "discord",
+		limit: number,
+	): Array<EmojiMirror> {
+		const rows = this.db
+			.prepare(
+				"SELECT * FROM emoji_mirrors WHERE source = ? ORDER BY last_used LIMIT ?",
+			)
+			.all(source, limit) as Array<Row>;
+		return rows.map(toEmojiMirror);
+	}
+
+	deleteEmojiMirror(source: "fluxer" | "discord", sourceId: string): void {
+		this.db
+			.prepare("DELETE FROM emoji_mirrors WHERE source = ? AND source_id = ?")
+			.run(source, sourceId);
+	}
+
 	getBridge(id: number): Bridge | undefined {
-		const row = this.db.prepare(`${BRIDGE_SELECT} WHERE b.id = ?`).get(id) as Row | undefined;
+		const row = this.db.prepare(`${BRIDGE_SELECT} WHERE b.id = ?`).get(id) as
+			| Row
+			| undefined;
 		return row ? toBridge(row) : undefined;
 	}
 
 	listBridges(fluxerGuildId: string): Array<Bridge> {
-		return (this.db.prepare(`${BRIDGE_SELECT} WHERE l.fluxer_guild_id = ? ORDER BY b.id`).all(fluxerGuildId) as Array<Row>).map(
-			toBridge,
-		);
+		return (
+			this.db
+				.prepare(`${BRIDGE_SELECT} WHERE l.fluxer_guild_id = ? ORDER BY b.id`)
+				.all(fluxerGuildId) as Array<Row>
+		).map(toBridge);
 	}
 
 	listLinks(fluxerGuildId: string): Array<GuildLink> {
 		return (
-			this.db.prepare('SELECT * FROM guild_links WHERE fluxer_guild_id = ? ORDER BY id').all(fluxerGuildId) as Array<Row>
+			this.db
+				.prepare(
+					"SELECT * FROM guild_links WHERE fluxer_guild_id = ? ORDER BY id",
+				)
+				.all(fluxerGuildId) as Array<Row>
 		).map(toLink);
 	}
 
 	listLinksByDiscordGuild(discordGuildId: string): Array<GuildLink> {
 		return (
-			this.db.prepare('SELECT * FROM guild_links WHERE discord_guild_id = ? ORDER BY id').all(discordGuildId) as Array<Row>
+			this.db
+				.prepare(
+					"SELECT * FROM guild_links WHERE discord_guild_id = ? ORDER BY id",
+				)
+				.all(discordGuildId) as Array<Row>
 		).map(toLink);
 	}
 
 	listAutoLinks(): Array<GuildLink> {
-		return (this.db.prepare('SELECT * FROM guild_links WHERE auto_bridge = 1 ORDER BY id').all() as Array<Row>).map(toLink);
+		return (
+			this.db
+				.prepare("SELECT * FROM guild_links WHERE auto_bridge = 1 ORDER BY id")
+				.all() as Array<Row>
+		).map(toLink);
 	}
 
 	getLink(id: number): GuildLink | undefined {
-		const row = this.db.prepare('SELECT * FROM guild_links WHERE id = ?').get(id) as Row | undefined;
+		const row = this.db
+			.prepare("SELECT * FROM guild_links WHERE id = ?")
+			.get(id) as Row | undefined;
 		return row ? toLink(row) : undefined;
 	}
 
-	createLink(input: {fluxerGuildId: string; discordGuildId: string; discordGuildName: string; createdBy: string}): GuildLink {
+	createLink(input: {
+		fluxerGuildId: string;
+		discordGuildId: string;
+		discordGuildName: string;
+		createdBy: string;
+	}): GuildLink {
 		this.db
 			.prepare(
 				`INSERT INTO guild_links (fluxer_guild_id, discord_guild_id, discord_guild_name, created_by, created_at)
 				VALUES (?, ?, ?, ?, ?)
 				ON CONFLICT (fluxer_guild_id, discord_guild_id) DO UPDATE SET discord_guild_name = excluded.discord_guild_name`,
 			)
-			.run(input.fluxerGuildId, input.discordGuildId, input.discordGuildName, input.createdBy, Date.now());
+			.run(
+				input.fluxerGuildId,
+				input.discordGuildId,
+				input.discordGuildName,
+				input.createdBy,
+				Date.now(),
+			);
 		const row = this.db
-			.prepare('SELECT * FROM guild_links WHERE fluxer_guild_id = ? AND discord_guild_id = ?')
+			.prepare(
+				"SELECT * FROM guild_links WHERE fluxer_guild_id = ? AND discord_guild_id = ?",
+			)
 			.get(input.fluxerGuildId, input.discordGuildId) as Row;
 		return toLink(row);
 	}
 
 	setLinkAutoBridge(id: number, enabled: boolean): GuildLink | undefined {
-		this.db.prepare('UPDATE guild_links SET auto_bridge = ? WHERE id = ?').run(enabled ? 1 : 0, id);
+		this.db
+			.prepare("UPDATE guild_links SET auto_bridge = ? WHERE id = ?")
+			.run(enabled ? 1 : 0, id);
 		return this.getLink(id);
 	}
 
 	deleteLink(id: number): void {
-		this.db.prepare('DELETE FROM guild_links WHERE id = ?').run(id);
+		this.db.prepare("DELETE FROM guild_links WHERE id = ?").run(id);
 		this.reloadBridgeIndex();
 	}
 
@@ -240,11 +373,16 @@ export class Store {
 		return this.getBridge(Number(result.lastInsertRowid)) as Bridge;
 	}
 
-	updateBridge(id: number, patch: {direction?: Direction; enabled?: boolean; relayBots?: boolean}): void {
+	updateBridge(
+		id: number,
+		patch: { direction?: Direction; enabled?: boolean; relayBots?: boolean },
+	): void {
 		const current = this.getBridge(id);
 		if (!current) return;
 		this.db
-			.prepare('UPDATE bridges SET direction = ?, enabled = ?, relay_bots = ? WHERE id = ?')
+			.prepare(
+				"UPDATE bridges SET direction = ?, enabled = ?, relay_bots = ? WHERE id = ?",
+			)
 			.run(
 				patch.direction ?? current.direction,
 				(patch.enabled ?? current.enabled) ? 1 : 0,
@@ -255,18 +393,24 @@ export class Store {
 	}
 
 	recordRelay(id: number): void {
-		this.db.prepare('UPDATE bridges SET relayed_count = relayed_count + 1 WHERE id = ?').run(id);
+		this.db
+			.prepare(
+				"UPDATE bridges SET relayed_count = relayed_count + 1 WHERE id = ?",
+			)
+			.run(id);
 	}
 
 	recordError(id: number, message: string | null): void {
 		this.db
-			.prepare('UPDATE bridges SET last_error = ?, last_error_at = ? WHERE id = ?')
+			.prepare(
+				"UPDATE bridges SET last_error = ?, last_error_at = ? WHERE id = ?",
+			)
 			.run(message, message ? Date.now() : null, id);
 		this.reloadBridgeIndex();
 	}
 
 	deleteBridge(id: number): void {
-		this.db.prepare('DELETE FROM bridges WHERE id = ?').run(id);
+		this.db.prepare("DELETE FROM bridges WHERE id = ?").run(id);
 		this.reloadBridgeIndex();
 	}
 
@@ -276,22 +420,33 @@ export class Store {
 				`INSERT OR IGNORE INTO message_pairs (bridge_id, fluxer_message_id, discord_message_id, origin, created_at)
 				VALUES (?, ?, ?, ?, ?)`,
 			)
-			.run(bridgeId, pair.fluxerMessageId, pair.discordMessageId, pair.origin, Date.now());
+			.run(
+				bridgeId,
+				pair.fluxerMessageId,
+				pair.discordMessageId,
+				pair.origin,
+				Date.now(),
+			);
 	}
 
 	/** Relayed copies of a message, oldest first, so the first part is the one that carries a reply quote. */
 	pairsForFluxerMessage(messageId: string): Array<MessagePair> {
-		return this.pairs('fluxer_message_id', messageId);
+		return this.pairs("fluxer_message_id", messageId);
 	}
 
 	pairsForDiscordMessage(messageId: string): Array<MessagePair> {
-		return this.pairs('discord_message_id', messageId);
+		return this.pairs("discord_message_id", messageId);
 	}
 
-	private pairs(column: 'fluxer_message_id' | 'discord_message_id', messageId: string): Array<MessagePair> {
+	private pairs(
+		column: "fluxer_message_id" | "discord_message_id",
+		messageId: string,
+	): Array<MessagePair> {
 		return (
 			this.db
-				.prepare(`SELECT * FROM message_pairs WHERE ${column} = ? ORDER BY rowid`)
+				.prepare(
+					`SELECT * FROM message_pairs WHERE ${column} = ? ORDER BY rowid`,
+				)
 				.all(messageId) as Array<Row>
 		).map((row) => ({
 			fluxerMessageId: String(row.fluxer_message_id),
@@ -301,30 +456,36 @@ export class Store {
 	}
 
 	deletePairs(column: Origin, messageId: string): void {
-		this.db.prepare(`DELETE FROM message_pairs WHERE ${column}_message_id = ?`).run(messageId);
+		this.db
+			.prepare(`DELETE FROM message_pairs WHERE ${column}_message_id = ?`)
+			.run(messageId);
 	}
 
 	prunePairs(olderThanMs: number): void {
-		this.db.prepare('DELETE FROM message_pairs WHERE created_at < ?').run(Date.now() - olderThanMs);
-		this.db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+		this.db
+			.prepare("DELETE FROM message_pairs WHERE created_at < ?")
+			.run(Date.now() - olderThanMs);
+		this.db
+			.prepare("DELETE FROM sessions WHERE expires_at < ?")
+			.run(Date.now());
 	}
 
 	getSession(id: string): string | undefined {
-		const row = this.db.prepare('SELECT data FROM sessions WHERE id = ? AND expires_at > ?').get(id, Date.now()) as
-			| Row
-			| undefined;
+		const row = this.db
+			.prepare("SELECT data FROM sessions WHERE id = ? AND expires_at > ?")
+			.get(id, Date.now()) as Row | undefined;
 		return row ? String(row.data) : undefined;
 	}
 
 	putSession(id: string, data: string, expiresAt: number): void {
 		this.db
 			.prepare(
-				'INSERT INTO sessions (id, data, expires_at) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data, expires_at = excluded.expires_at',
+				"INSERT INTO sessions (id, data, expires_at) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data, expires_at = excluded.expires_at",
 			)
 			.run(id, data, expiresAt);
 	}
 
 	deleteSession(id: string): void {
-		this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+		this.db.prepare("DELETE FROM sessions WHERE id = ?").run(id);
 	}
 }
