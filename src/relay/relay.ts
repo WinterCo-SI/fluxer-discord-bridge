@@ -29,6 +29,7 @@ import {
 	authorPrefix,
 	convertMarkup,
 	fileNameFromUrl,
+	plainEmoji,
 	gifMediaUrl,
 	isLoneLink,
 	replyQuote,
@@ -292,11 +293,13 @@ export class Relay {
 	private fluxerReply(message: FluxerMessage): ReplyTarget {
 		const referenced = message.referenced_message;
 		if (!referenced) return { quote: "" };
-		const text = convertMarkup(referenced.content, {
-			user: () => undefined,
-			role: () => undefined,
-			channel: () => undefined,
-		});
+		const text = plainEmoji(
+			convertMarkup(referenced.content, {
+				user: () => undefined,
+				role: () => undefined,
+				channel: () => undefined,
+			}),
+		);
 		return {
 			target: this.store.pairsForFluxerMessage(referenced.id)[0]
 				?.discordMessageId,

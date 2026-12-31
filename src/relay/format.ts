@@ -9,21 +9,26 @@ export interface MentionResolvers {
 }
 
 /**
- * Rewrites mention and custom emoji markup, which only resolves on the side it
- * was written on, into text the other side shows the same way.
+ * Rewrites mention markup, which only resolves on the side it was written on,
+ * into text the other side shows the same way. Custom emoji are left for the
+ * emoji mirror.
  * Both platforms use the same markup, so this works in either direction.
  */
 export function convertMarkup(content: string, resolve: MentionResolvers): string {
 	return content.replace(
-		/<@!?(\d+)>|<@&(\d+)>|<#(\d+)>|<a?:(\w{1,64}):\d+>/g,
-		(match, userId?: string, roleId?: string, channelId?: string, emojiName?: string) => {
+		/<@!?(\d+)>|<@&(\d+)>|<#(\d+)>/g,
+		(match, userId?: string, roleId?: string, channelId?: string) => {
 			if (userId) return `@${resolve.user(userId) ?? 'unknown-user'}`;
 			if (roleId) return `@${resolve.role(roleId) ?? 'unknown-role'}`;
 			if (channelId) return resolve.channel(channelId) ?? '#unknown-channel';
-			if (emojiName) return `:${emojiName}:`;
 			return match;
 		},
 	);
+}
+
+/** Custom emoji markup as plain `:name:`, for text where the emoji itself can't be shown. */
+export function plainEmoji(content: string): string {
+	return content.replace(/<a?:(\w{1,64}):\d+>/g, ':$1:');
 }
 
 /** Splits text into pieces of at most `limit` characters, preferring line breaks, then spaces. */

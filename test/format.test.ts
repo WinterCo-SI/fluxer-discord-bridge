@@ -18,9 +18,9 @@ describe('convertMarkup', () => {
 		channel: (id: string) => ({'3': '<#99>'})[id],
 	};
 
-	it('turns platform-local mentions and emoji into portable text', () => {
-		expect(convertMarkup('hi <@1> and <@!1>, ping <@&2> in <#3> <:wave:123> <a:party:456>', resolve)).toBe(
-			'hi @Ada and @Ada, ping @Mods in <#99> :wave: :party:',
+	it('turns platform-local mentions into portable text and leaves emoji for the mirror', () => {
+		expect(convertMarkup('hi <@1> and <@!1>, ping <@&2> in <#3> <:wave:123>', resolve)).toBe(
+			'hi @Ada and @Ada, ping @Mods in <#99> <:wave:123>',
 		);
 	});
 
